@@ -26,7 +26,7 @@ cargo build && bun plugins/opencode/smoke.mjs
 ```
 
 - A behavior change starts with a test that fails for the right reason. Then change the code until it passes.
-- Never commit a real or real-looking secret. Build test secrets at runtime with `redacted_core::fake_secrets`, or with a `{{kind:n}}` placeholder in a golden fixture.
+- Never commit a real or real-looking secret. Build test secrets at runtime with the upstream `fake_secrets` module, or with a `{{kind:n}}` placeholder in a golden fixture.
 
 How the code fits together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -47,14 +47,21 @@ fixtures. [Engine contributing guide](https://github.com/rmaw22/redacted-core/bl
 
 ## Releasing
 
-Before releasing the split CLI, verify that the required
-`redacted-core` version is available on crates.io. The development dependency
-uses Git for source builds and its exact `version` for packaging. Once the
-core version is published, switch both dependency entries to the registry
-version, refresh `Cargo.lock`, and run `cargo package --locked` so all release
-artifacts use the registry source.
+The CLI ships a pinned snapshot of the shared engine, compiled as a library target of the same Cargo package. No separate core crate publication is required.
 
-Bump `version` in `Cargo.toml` to match the tag (it is what `--version` prints), then tag and push. The workflow checks the version, requires crates.io as the source for `redacted-core`, and verifies the Cargo package before distribution. GoReleaser builds binaries for all platforms, creates the GitHub release and updates the Homebrew tap, then `cargo publish` pushes the crate to crates.io (needs the `CARGO_REGISTRY_TOKEN` secret).
+To adopt a new upstream commit:
+
+```bash
+sh scripts/sync-core.sh <full-upstream-commit-sha>
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo package --locked
+```
+
+Review the imported source, dependency requirements and corpus before committing. Do not edit the snapshot directly; send engine changes upstream. If upstream dependencies change, update Cargo.toml and regenerate Cargo.lock with Cargo.
+
+Bump `version` in `Cargo.toml` to match the tag (it is what `--version` prints), then tag and push. The workflow checks the version, checks that all dependencies are registry-sourced, and verifies the Cargo package before distribution. GoReleaser builds binaries for all platforms, creates the GitHub release and updates the Homebrew tap, then `cargo publish` pushes the crate to crates.io (needs the `CARGO_REGISTRY_TOKEN` secret).
 
 ```bash
 git tag vX.Y.Z

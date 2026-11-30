@@ -43,8 +43,8 @@ brews:
       owner: svn-arv
       name: homebrew-tap
       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
-    homepage: "https://github.com/svn-arv/redacted"
-    description: "Claude Code PostToolUse hook that scrubs secrets from tool output"
+    homepage: "https://redacted.my.id/"
+    description: "Keep secrets out of AI context. Local tool-output redaction for Claude Code and OpenCode."
     license: "MIT"
     install: |
       bin.install "redacted"

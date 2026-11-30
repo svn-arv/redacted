@@ -1,0 +1,369 @@
+# engine.yml — single source of truth for secret detection.
+# Compiled into the binary (include_str! in src/scrub.rs).
+#
+# Order matters: specific patterns run first, catch-alls last.
+# If a specific pattern redacts a value, the catch-all won't re-match it.
+
+# Character class for catch-all values. Excludes whitespace, code syntax
+# (brackets, parens, braces, angle brackets), quotes (single, double, backtick),
+# separators (comma, semicolon), Ruby instance-var marker (@), and backslash —
+# so matches stay inside a single token and can't leak past a string literal
+# or expression boundary in source code.
+value_safe_char: '[^\s\[\]()@,;"''`{}<>\\]'
+
+# Value-shape allow-list: a candidate whose VALUE (key=value) or whole MATCH
+# (value-only) matches one of these is never redacted.
+allow_values:
+  # Anthropic transcript ids (toolu_/msg_/req_) — identifiers, not credentials.
+  - '^(toolu|msg|req)_[A-Za-z0-9_]+$'
+  # Placeholder doc-URL creds: lowercase pass/password in the userinfo.
+  - '://[^:@/\s]*:(pass|password)@'
+  # Placeholder doc-URL creds: ALL-CAPS USER:PASSWORD userinfo.
+  - '://[A-Z_]+:[A-Z_]+@'
+  # Placeholder doc-URL creds: <password> angle-bracket userinfo.
+  - '://[^:@/\s]*:<[^>]*>@'
+  # GitHub ticket refs (org/repo#123), one optional trailing punctuation.
+  - '^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+#[0-9]+[.,;:)]?$'
+  # Version tails (Release/v1.2.3.4 PR titles) — dotted numeric, not a secret.
+  - '(^|/)v?[0-9]+(\.[0-9]+){2,3}$'
+  # Credential-free localhost service URLs (host immediately follows scheme).
+  - '^(redis|rediss|postgres|postgresql|mysql|mongodb|amqps?)://(localhost|127\.0\.0\.1|0\.0\.0\.0)(:[0-9]{1,5})?(/[A-Za-z0-9_-]*)?$'
+  # Password placeholders: a masked value, and doc filler under a password key.
+  - '^\*{8,}$'
+  - '(?i)^your[-_]password[-_]here$'
+  - '^password[0-9]*$'
+
+# A pattern may declare `prefilters`: literal strings, at least one of which
+# must appear in the text before its regex runs. A cheap substring gate that
+# skips the expensive scan. `prefilters` matches case-sensitively;
+# `prefilters_ignore_case` matches against a lowercased copy, for (?i) patterns.
+patterns:
+  # === Specific patterns (value only) ===
+
+  # ASIA is the temporary STS form of the same 16-char body as AKIA.
+  - name: aws_access_key
+    regex: 'A(?:KIA|SIA)[0-9A-Z]{16}'
+    prefilters: ['AKIA', 'ASIA']
+
+  - name: aws_secret_key
+    regex: '(?i)aws[_\-]?secret[_\-]?access[_\-]?key[ \t]*[=:][ \t]*[A-Za-z0-9/+=]{40}'
+    includes_key: true
+    prefilters_ignore_case: ['aws']
+
+  - name: github_fine_grained
+    regex: 'github_pat_[A-Za-z0-9_]{22,}'
+    prefilters: ['github_pat_']
+
+  # ghu_ is the user-to-server token an app exchanges for a user's OAuth code.
+  - name: github_token
+    regex: 'gh[psu]_[A-Za-z0-9_]{36,}'
+    prefilters: ['ghp_', 'ghs_', 'ghu_']
+
+  - name: github_oauth
+    regex: 'gho_[A-Za-z0-9_]{36,}'
+    prefilters: ['gho_']
+
+  - name: github_refresh
+    regex: 'ghr_[A-Za-z0-9_]{36,}'
+    prefilters: ['ghr_']
+
+  - name: stripe_live
+    regex: '[srp]k_live_[A-Za-z0-9]{24,}'
+    prefilters: ['k_live_']
+
+  - name: stripe_test
+    regex: '[srp]k_test_[A-Za-z0-9]{24,}'
+    prefilters: ['k_test_']
+
+  - name: twilio_api_key
+    regex: '\bSK[0-9a-fA-F]{32}\b'
+    prefilters: ['SK']
+
+  - name: twilio_account_sid
+    regex: '\bAC[0-9a-fA-F]{32}\b'
+    prefilters: ['AC']
+
+  - name: digitalocean_token
+    regex: 'dop_v1_[a-f0-9]{64}'
+    prefilters: ['dop_v1_']
+
+  - name: digitalocean_spaces
+    regex: '(?i)SPACES[_\-](ACCESS[_\-]KEY|SECRET[_\-]KEY)[ \t]*[=:][ \t]*[A-Za-z0-9/+=_\-]{8,}'
+    includes_key: true
+    prefilters_ignore_case: ['spaces']
+
+  - name: sentry_dsn
+    regex: 'https://[a-f0-9]{32}@[a-z0-9.\-]+\.ingest\.[a-z.]*sentry\.io/[0-9]+'
+    prefilters: ['.ingest.']
+
+  # xoxe- is the rotating refresh token; it mints new xoxb/xoxp tokens.
+  - name: slack_token
+    regex: 'xox[baeprs]-[A-Za-z0-9\-]{10,}'
+    prefilters: ['xox']
+
+  - name: sendgrid_key
+    regex: 'SG\.[A-Za-z0-9_\-]{22,}\.[A-Za-z0-9_\-]{22,}'
+    prefilters: ['SG.']
+
+  - name: hubspot_key
+    regex: '(?i)pat-[a-z0-9]{2,3}-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+    prefilters_ignore_case: ['pat-']
+
+  - name: private_key
+    regex: '-----BEGIN\s+(RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----[\s\S]*?-----END\s+(RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----'
+    prefilters: ['PRIVATE KEY-----']
+
+  # GCP service-account JSON: the private_key field with a \n-escaped PEM.
+  # A literal multi-line PEM is caught by private_key above; this covers the
+  # single-line JSON form, including dumps truncated before the END marker.
+  # Crosses a raw newline only into a whole line of base64, so no login or token is split.
+  - name: gcp_sa_private_key
+    regex: '(?m)"private_key"[ \t]*:[ \t]*"-----BEGIN[^"\n]+(?:\r?\n[A-Za-z0-9+/=]{16,}\r?$)*'
+    includes_key: true
+    prefilters: ['"private_key"']
+
+  # Backstop for service-account excerpts that show only the hex key id.
+  - name: gcp_sa_key_id
+    regex: '"private_key_id"[ \t]*:[ \t]*"[0-9a-f]{12,}"'
+    includes_key: true
+    prefilters: ['"private_key_id"']
+
+  # Fallback for a PEM cut off before its END marker, which is what tool output
+  # hands back when a key is longer than the capture limit. Runs after the two
+  # bounded patterns above so complete keys keep their label. The 16-char floor
+  # per line stops it eating trailing prose (`retrying` is base64-shaped at 8).
+  - name: private_key_truncated
+    regex: '-----BEGIN\s+(RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----(?:\s*[A-Za-z0-9+/=]{16,})+'
+    prefilters: ['PRIVATE KEY-----']
+
+  - name: jwt
+    regex: 'eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}'
+    prefilters: ['eyJ']
+
+  - name: anthropic_key
+    regex: 'sk-ant-[A-Za-z0-9_-]{20,}'
+    prefilters: ['sk-ant-']
+
+  - name: circleci_token
+    regex: 'CCIPAT_[A-Za-z0-9_]{20,}'
+    prefilters: ['CCIPAT_']
+
+  - name: sentry_user_token
+    regex: 'sntryu_[A-Za-z0-9]{20,}'
+    prefilters: ['sntryu_']
+
+  - name: rubygems_key
+    regex: 'rubygems_[A-Za-z0-9]{20,}'
+    prefilters: ['rubygems_']
+
+  - name: newrelic_key
+    regex: 'NRAK-[A-Za-z0-9]{20,}'
+    prefilters: ['NRAK-']
+
+  - name: openai_key
+    regex: 'sk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}'
+    prefilters: ['sk-']
+
+  # Classic OpenAI key: sk- + exactly 48 chars. \b stops it matching sk-ant- (Anthropic).
+  - name: openai_classic_key
+    regex: '\bsk-[A-Za-z0-9]{48}\b'
+    prefilters: ['sk-']
+
+  - name: google_api_key
+    regex: 'AIza[A-Za-z0-9_-]{35}'
+    prefilters: ['AIza']
+
+  # Newer Google/Gemini API key: AQ. + a base64url body. The dot is why the
+  # catch-alls miss it, so the value needs a pattern of its own.
+  - name: google_api_key_v2
+    regex: 'AQ\.[A-Za-z0-9_-]{40,}'
+    prefilters: ['AQ.']
+
+  - name: stripe_webhook_secret
+    regex: 'whsec_[A-Za-z0-9]{24,}'
+    prefilters: ['whsec_']
+
+  # AI-stack vendor tokens. The prefix carries the signal; the length bounds are
+  # floors, not exact formats, so a vendor lengthening its body still matches.
+  - name: huggingface_token
+    regex: 'hf_[A-Za-z0-9]{30,}'
+    prefilters: ['hf_']
+
+  - name: groq_key
+    regex: 'gsk_[A-Za-z0-9]{40,}'
+    prefilters: ['gsk_']
+
+  - name: openrouter_key
+    regex: 'sk-or-v1-[a-f0-9]{48,}'
+    prefilters: ['sk-or-v1-']
+
+  - name: xai_key
+    regex: 'xai-[A-Za-z0-9]{60,}'
+    prefilters: ['xai-']
+
+  - name: perplexity_key
+    regex: 'pplx-[A-Za-z0-9]{32,}'
+    prefilters: ['pplx-']
+
+  - name: tavily_key
+    regex: 'tvly-(?:dev-)?[A-Za-z0-9]{24,}'
+    prefilters: ['tvly-']
+
+  - name: langsmith_key
+    regex: 'lsv2_(?:pt|sk)_[A-Za-z0-9]{24,}_[A-Za-z0-9]{8,}'
+    prefilters: ['lsv2_']
+
+  - name: gitlab_pat
+    regex: 'glpat-[A-Za-z0-9_-]{20,}'
+    prefilters: ['glpat-']
+
+  - name: npm_token
+    regex: 'npm_[A-Za-z0-9]{36}'
+    prefilters: ['npm_']
+
+  - name: slack_webhook
+    regex: 'https://hooks\.slack\.com/services/[A-Za-z0-9/]+'
+    prefilters: ['hooks.slack.com']
+
+  - name: pypi_token
+    regex: 'pypi-[A-Za-z0-9_-]{50,}'
+    prefilters: ['pypi-']
+
+  # Opaque Authorization headers (bearer/basic/token schemes). Runs after jwt
+  # so a bearer JWT keeps the more specific label.
+  - name: auth_header
+    regex: '(?i)\b(proxy-)?authorization[ \t]*:[ \t]*(bearer|basic|token)[ \t]+[A-Za-z0-9._~+/=-]{8,}'
+    includes_key: true
+    prefilters_ignore_case: ['authorization']
+
+  # The char class excludes ${ } so ${VAR} placeholders in connection-string
+  # templates don't match (issue #1); real credentialed URLs contain none.
+  - name: database_url
+    regex: '(?i)(postgres(?:ql)?|mysql|mongodb|mongodb\+srv|rediss?|amqps?)://[^\s"''`\\${}]+'
+    prefilters: ['://']
+
+  # scheme://user:pass@host for any scheme (e.g. postgis), catching passworded URLs database_url doesn't list. Runs after it so known schemes keep their label.
+  - name: credentialed_url
+    regex: '(?i)\b[a-z][a-z0-9+.\-]*://[^\s:/@]*:[^\s:/@]+@[^\s"''`\\${}]+'
+    prefilters: ['://']
+
+  # A value under a key ending in password or passwd (env, YAML, JSON, libpq).
+  # The value cannot start with $ or @ so ${VAR} and @ivar references pass; 8+ chars.
+  - name: password_assignment
+    regex: '(?i)\b[a-z0-9_.\-]*(?:password|passwd)["'']?[ \t]*[=:][ \t]*["'']?[^\s\[\]()@,;"''`{}<>\\$][^\s\[\](),;"''`{}<>\\]{7,}'
+    includes_key: true
+    prefilters_ignore_case: ['password', 'passwd']
+
+  # === Opt-in PII (value only) ===
+  # An `opt_in: true` row is compiled only when its `pii` toggle is on in the
+  # global config: the toggle of the same name, or `nik` for the kk row. Last,
+  # so secrets keep their own labels.
+  #
+  # The identity and payment rows match a shape only; scrub/pii.rs then checks
+  # the fields and check digits, and a guard drops a number glued to a word,
+  # version, IP or time. They run before phone, which would otherwise take the
+  # zero-led groups of a spaced card number. A row that needs its label (kk,
+  # npwp) runs before nik, which would otherwise take its 16 digits.
+
+  # Indonesian family card number (KK): 16 digits laid out like a NIK, right
+  # after the words KK or Kartu Keluarga. Runs under the `nik` toggle.
+  - name: kk
+    regex: '(?i:\b(?:kk|kartu[ \t]+keluarga)(?:[ \t]+(?:no|nomor)\.?)?)[ \t:#=-]{0,4}(?P<value>[0-9]{16})\b'
+    opt_in: true
+
+  # Indonesian taxpayer number: the dotted form, 15 digits, or a bare run of 15
+  # or 16 digits right after the word NPWP. A bare run on its own is left
+  # alone: nothing in it can be checked. In the labeled form only the `value`
+  # group is redacted and the label stays.
+  - name: npwp
+    regex: '\b[0-9]{2}\.[0-9]{3}\.[0-9]{3}\.[0-9][-.][0-9]{3}\.[0-9]{3}\b|(?i:\bnpwp(?:[ \t]+(?:no|nomor)\.?)?)[ \t:#=-]{0,4}(?P<value>[0-9]{15,16})\b'
+    opt_in: true
+
+  # Indonesian national identity number: 16 digits holding region codes and a
+  # birth date. A family card number or a 16-digit NPWP without its label has
+  # the same layout and matches too.
+  - name: nik
+    regex: '\b[0-9]{16}\b'
+    opt_in: true
+
+  # Indonesian social security number, right after the word BPJS, JKN or KPJ:
+  # 13 digits (Kesehatan) or 11 (Ketenagakerjaan). Neither has a check digit,
+  # so the label is what makes it one.
+  - name: bpjs
+    regex: '(?i:\b(?:bpjs|jkn|kpj)(?:[ \t]+(?:kesehatan|ketenagakerjaan|kes|tk))?(?:[ \t]+(?:no|nomor)\.?)?)[ \t:#=-]{0,4}(?P<value>[0-9]{13}|[0-9]{11})\b'
+    opt_in: true
+
+  # Payment card, 13 to 19 digits, bare or in groups split by a space or dash
+  # (American Express groups 4-6-5). Network prefix, length and Luhn are checked.
+  - name: credit_card
+    regex: '\b(?:3[47][0-9]{2}[ -]?[0-9]{6}[ -]?[0-9]{5}|[0-9]{4}(?:[ -]?[0-9]{4}){2}[ -]?[0-9]{1,7})\b'
+    opt_in: true
+
+  # IBAN, electronic (one run) or print form (groups of four). Country, length
+  # and the mod-97 check digits are checked.
+  - name: iban
+    regex: '\b[A-Z]{2}[0-9]{2}(?:[A-Z0-9]{11,30}|(?: [A-Z0-9]{4}){2,7}(?: [A-Z0-9]{1,3})?)\b'
+    opt_in: true
+
+  # US Social Security number: the dashed form, or nine bare digits right after
+  # the words SSN or Social Security (number). The marker carries no hint: the
+  # last four digits of an SSN are used on their own to identify people.
+  - name: us_ssn
+    regex: '\b[0-9]{3}-[0-9]{2}-[0-9]{4}\b|(?i:\b(?:ssn|social security(?:[ \t]+(?:number|no\.?))?))[ \t:#=-]{0,4}(?P<value>[0-9]{9})\b'
+    opt_in: true
+    hint: false
+
+  # Passport number, only after the word passport or paspor: one or two letters
+  # and 6 to 8 digits, or 8 to 9 digits. Up to three words may sit between
+  # (`Paspor Bu Siti nomor C7654321`); a guard keeps the all-digit form to
+  # no/number/nomor only. Formats differ by country and none can be checked,
+  # so the label is what makes it a passport.
+  - name: passport
+    regex: '(?i:\b(?:passport|paspor))(?:[ \t]+[A-Za-z.]+){0,3}?[ \t:#=-]{0,4}(?P<value>[A-Za-z]{1,2}[0-9]{6,8}|[0-9]{8,9})\b'
+    opt_in: true
+
+  # Indonesian bank account number: 10 to 16 digits, one run or in groups,
+  # after the word rekening (rek, norek) and up to three words, or right after
+  # a bank's name. Account numbers have no public check digit, so the words
+  # are what makes it one. Before phone: an account can open with 08.
+  - name: bank_account
+    regex: '(?i:\b(?:rekening|rek|norek)\b\.?(?:[ \t:#=-]{1,3}[A-Za-z.]+){0,3}?|\b(?:bca|bni|bri|bsi|btn|mandiri|cimb|permata|danamon|maybank|panin|ocbc|jago|seabank))[ \t:#=-]{1,4}(?P<value>[0-9]{10,16}|[0-9]{3,4}(?:[ -][0-9]{2,7}){1,3})\b'
+    opt_in: true
+
+  # The \b after the TLD stops ids such as abc@thread.tacv2 matching as an address.
+  - name: email
+    regex: '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b'
+    prefilters: ['@']
+    opt_in: true
+
+  # E.164, +country with groups, North American, and Indonesian local, landline
+  # with a bracketed area code, and mobile. The only bare digit run is the
+  # Indonesian mobile (08 + operator digit, 10 to 13 digits), the way it is
+  # usually typed. A guard drops numbers glued to a word, version, IP or time,
+  # and numbers under an id key.
+  # No dotted 415.555.0123 form: the version allow_value above claims it first.
+  - name: phone
+    regex: '\+[1-9][0-9]{7,14}\b|\+[1-9][0-9]{0,2}(?:[ -][0-9]{2,4}){2,4}\b|\([2-9][0-9]{2}\) ?[0-9]{3}-[0-9]{4}\b|[2-9][0-9]{2}-[0-9]{3}-[0-9]{4}\b|0[0-9]{3}(?:-[0-9]{4}-| [0-9]{4} )[0-9]{3,4}\b|08[1-9][0-9]{1,2}[ -]?[0-9]{3,4}[ -]?[0-9]{3,4}\b|\(0[0-9]{2,3}\) ?[0-9]{3,4}[ -]?[0-9]{3,4}\b'
+    opt_in: true
+
+  # Indonesian street address: Jl./Jln./Jalan and up to seven capitalised
+  # words or house numbers, or an RT/RW pair on its own, then any run of RT,
+  # RW, Kelurahan, Kecamatan and Desa parts. A street word never starts with
+  # RT or RW, so those stay for the tail. A guard wants a digit somewhere, so
+  # a street named in passing (`Jalan Sudirman macet`) is left alone. No hint:
+  # the tail of an address is part of it.
+  - name: address
+    regex: '\b(?:(?:Jl|Jln|JL|JLN|jl|jln|Jalan|jalan)\b\.?[ \t]+(?:[A-QS-Z][A-Za-z''.-]*|R[A-SUVX-Za-z''.-][A-Za-z''.-]*)(?:[ \t]+(?:[A-QS-Z][A-Za-z''.-]*|R[A-SUVX-Za-z''.-][A-Za-z''.-]*|[0-9]{1,4}[A-Za-z]?(?:[-/][0-9]{1,4})?)){0,6}|RT\.?[ \t]*[0-9]{1,3}[ \t]*/[ \t]*(?:RW\.?[ \t]*)?[0-9]{1,3})(?:,?[ \t]+(?:RT\.?[ \t]*[0-9]{1,3}(?:[ \t]*/[ \t]*(?:RW\.?[ \t]*)?[0-9]{1,3})?|RW\.?[ \t]*[0-9]{1,3}|(?:Kelurahan|Kecamatan|Kel\.|Kec\.|Desa)[ \t]+[A-Z][A-Za-z-]*(?:[ \t]+[A-Z][A-Za-z-]*){0,2}))*'
+    opt_in: true
+    hint: false
+
+  # A person's name, only where a label says so: after `Nama:` (and `Nama
+  # lengkap:`, `Nama karyawan:` and the like), after `a.n.`, `a/n` or `atas
+  # nama`, or after Pak, Bu, Bapak or Ibu. One to four capitalised words or
+  # initials. No name list: a guard cuts the match at a weekday, month or
+  # company word and drops a title (`Pak RT`, `Ibu Kota`). Last, so the rows
+  # above can still read a name between their label and number.
+  - name: person_name
+    regex: '(?:(?i:\bnama(?:[ \t]+(?:lengkap|karyawan|pegawai|pemohon|penerima|pengirim|pemilik|nasabah|pasien|peserta))?)[ \t]*[:=][ \t]*|(?i:\b(?:a\.n\.|a/n|atas[ \t]+nama))[ \t]*:?[ \t]*|\b(?:[Pp]ak|[Bb]u|[Bb]apak|[Ii]bu)[ \t]+)(?P<value>(?:[A-Z][A-Za-z''-]+|[A-Z]\.)(?:[ \t]+(?:[A-Z][A-Za-z''-]+|[A-Z]\.)){0,3})'
+    opt_in: true
+    hint: false

@@ -55,7 +55,7 @@ No account. No cloud. Detection runs on your machine.
 
 ## One engine, multiple implementations.
 
-This repository maintains the original CLI, integrations and packaging. The shared detection engine is developed in [redacted-core](https://github.com/rmaw22/redacted-core), which also supports WebAssembly implementations. Send new detection rules and engine fixes there.
+This repository maintains the original CLI, integrations and packaging. The shared detection engine is developed in [redacted-core](https://github.com/rmaw22/redacted-core), which also supports WebAssembly implementations. The CLI embeds a pinned source snapshot, so its releases do not depend on the engine being published separately. Send new detection rules and engine fixes upstream.
 
 For the CLI, see the [reference](https://github.com/svn-arv/redacted/blob/main/docs/REFERENCE.md), [architecture](https://github.com/svn-arv/redacted/blob/main/docs/ARCHITECTURE.md), [benchmark](https://github.com/svn-arv/redacted/blob/main/docs/BENCHMARK.md), and [contributing guide](https://github.com/svn-arv/redacted/blob/main/CONTRIBUTING.md).
 
