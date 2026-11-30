@@ -1,7 +1,7 @@
 //! End-to-end checks of the binary: raw-text mode, payload mode, config, stats.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
@@ -32,13 +32,17 @@ fn run_redacted(dir: &Path, args: &[&str], stdin: &str) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(stdin.as_bytes())
-        .unwrap();
-    child.wait_with_output().unwrap()
+    let write_result = child.stdin.take().unwrap().write_all(stdin.as_bytes());
+    let output = child.wait_with_output().unwrap();
+    // Fail-closed startup errors may exit before reading stdin. Check the
+    // child's result instead of racing its exit against the parent's write.
+    if let Err(error) = write_result {
+        assert!(
+            error.kind() == ErrorKind::BrokenPipe && !output.status.success(),
+            "failed to write child stdin: {error}"
+        );
+    }
+    output
 }
 
 fn stdout(output: &Output) -> String {
