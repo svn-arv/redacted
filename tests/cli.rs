@@ -273,6 +273,32 @@ fn verify_reports_learned_config_and_warns_on_project_hashes() {
 }
 
 #[test]
+fn verify_lists_a_stored_shape_as_info_and_keeps_it() {
+    let dir = sandbox("verify-shape");
+    install_test_claude_hooks(&dir);
+    let config = r#"version: 2
+learned: [{name: a, sha256: ab, len: 9}, {name: db_pass, sha256: cd, len: 17, shape: '\bKopi\-Susu\-[a-z0-9-]{3,11}\b'}]
+"#;
+    let path = dir.join("home/.config/redacted/config.yaml");
+    fs::write(&path, config).unwrap();
+    let output = run_redacted(&dir, &["verify"], "");
+    let out = stdout(&output);
+    assert!(output.status.success(), "{out}");
+    let line = "[INFO] learned shapes - db_pass: each shape stores a prefix in plain text. Remove the shape: field in ~/.config/redacted/config.yaml to use exact-hash matching only";
+    assert!(out.contains(line), "missing {line:?} in:\n{out}");
+    assert!(!out.contains("[WARN]"), "{out}");
+    assert!(
+        out.contains("2 learned"),
+        "an old config still loads:\n{out}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        config,
+        "never removed for the user"
+    );
+}
+
+#[test]
 fn init_refuses_without_a_terminal_and_writes_nothing() {
     let dir = sandbox("init-notty");
     fs::write(dir.join("proj/.env"), "A=1\n").unwrap();
@@ -286,9 +312,7 @@ fn init_refuses_without_a_terminal_and_writes_nothing() {
     assert!(!dir.join("proj/.claude").exists());
 }
 
-#[test]
-fn verify_passes_with_a_registered_hook() {
-    let dir = sandbox("verify-ok");
+fn install_test_claude_hooks(dir: &Path) {
     let bin = env!("CARGO_BIN_EXE_redacted");
     fs::create_dir_all(dir.join("home/.claude")).unwrap();
     fs::write(
@@ -298,6 +322,12 @@ fn verify_passes_with_a_registered_hook() {
         ),
     )
     .unwrap();
+}
+
+#[test]
+fn verify_passes_with_a_registered_hook() {
+    let dir = sandbox("verify-ok");
+    install_test_claude_hooks(&dir);
     let output = run_redacted(&dir, &["verify"], "");
     let out = stdout(&output);
     assert!(output.status.success(), "{out}");
