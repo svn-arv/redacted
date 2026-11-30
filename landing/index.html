@@ -4,10 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="light dark">
-<title>redacted: secrets never reach the model</title>
-<meta name="description" content="A local hook that scrubs secrets out of tool output before your AI coding assistant reads it.">
+<title>redacted — Code with confidence</title>
+<meta name="description" content="Keep your credentials out of AI context. A local secret filter for Claude Code and OpenCode.">
 <meta property="og:title" content="redacted">
-<meta property="og:description" content="A local hook that scrubs secrets out of tool output before your AI coding assistant reads it.">
+<meta property="og:description" content="Keep your credentials out of AI context. A local secret filter for Claude Code and OpenCode.">
 <meta property="og:type" content="website">
 <script>
 /* Applies the stored theme before first paint. Anything later and the page
@@ -20,246 +20,35 @@
 })();
 </script>
 <style>
-:root{color-scheme:light dark;--paper:#fafaf8;--ink:#151515;--dim:#585858;--line:#d6d6d2;--panel:#eeeee9;--accent:#151515;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--sans:Arial,Helvetica,sans-serif;--gut:clamp(20px,6vw,76px)}
-@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--paper:#171717;--ink:#eeeeea;--dim:#b2b2ad;--line:#444441;--panel:#252525;--accent:#eeeeea}}
-:root[data-theme="dark"]{color-scheme:dark;--paper:#171717;--ink:#eeeeea;--dim:#b2b2ad;--line:#444441;--panel:#252525;--accent:#eeeeea}
-:root[data-theme="light"]{color-scheme:light}
-*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.6 var(--sans);-webkit-font-smoothing:antialiased}
-a{color:inherit;text-underline-offset:4px}a:hover{text-decoration-thickness:2px}button{font:inherit;color:inherit;cursor:pointer}button:focus-visible,a:focus-visible{outline:2px solid var(--ink);outline-offset:4px}
-.wrap{max-width:1120px;padding-inline:var(--gut);margin:auto}header .wrap{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:76px;border-bottom:1px solid var(--line)}
-.mark{font-weight:800;font-size:22px;letter-spacing:-.07em;text-decoration:none}.mark i{display:none}nav{display:flex;gap:clamp(12px,2.5vw,30px);align-items:center;font-size:14px}nav a{text-decoration:none}nav a:hover{text-decoration:underline}.themetog{background:none;border:0;padding:4px 0;font-size:inherit;text-decoration:underline;text-underline-offset:4px}
-h1,h2,h3,p,pre{margin:0}h1,h2,h3{font-weight:700;line-height:1.05;letter-spacing:-.045em}h1{font-size:clamp(44px,7.7vw,92px);max-width:15ch}h2{font-size:clamp(30px,4.2vw,52px);max-width:22ch}h3{font-size:21px;letter-spacing:-.025em}p{max-width:61ch}code,pre,.mono{font-family:var(--mono)}code{font-size:.87em;overflow-wrap:anywhere}
-.hero{padding-block:clamp(60px,9vw,128px) clamp(65px,8vw,108px)}.hero .grid{display:block}.hero .sub{margin-top:24px;max-width:53ch;font-size:clamp(17px,2vw,22px);line-height:1.5}.cta{margin-top:28px;display:flex;gap:22px;align-items:center;flex-wrap:wrap}.cta a{font-weight:700}.term{margin-top:clamp(44px,6vw,76px);max-width:780px}
-.term-head,.term-foot,.exhibit-head,.cap{font:12px/1.5 var(--mono);color:var(--dim)}.term-head,.exhibit-head{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:10px}.term-body{font:clamp(11px,1.5vw,15px)/1.9 var(--mono);padding:18px 0;overflow-x:auto}.term-body .cmd{margin-bottom:12px}.term-foot{border-top:1px solid var(--line);padding-top:10px}.ln,.plain,.cmd{white-space:pre}.ln .raw{display:none}.tag{font-weight:700}.term-head .fired{font-weight:600;color:var(--ink)}
-section .wrap{border-top:1px solid var(--line);padding-top:clamp(45px,7vw,90px);padding-bottom:clamp(45px,7vw,90px)}.note{margin-top:20px;color:var(--dim)}.why{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(30px,6vw,90px)}.claim{margin-bottom:30px}.claim h3{margin-bottom:9px}.claim p,.guard p,.tier p{color:var(--dim)}.after{margin-top:30px}.pipe{font:13px/1.7 var(--mono);display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:28px 0 40px}.node.self{font-weight:bold}.arw{color:var(--dim)}
-.panes{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:32px}.pane{font:12px/1.9 var(--mono);white-space:pre;overflow-x:auto;padding:16px 0}.cap{display:block;margin-bottom:15px;white-space:normal}.pane.b{border-left:1px solid var(--line);padding-left:24px}
-.tiers,.guards,.methods{margin-top:38px!important}.tier,.guard,.method{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:8px 32px;align-items:baseline;padding:25px 0;border-top:1px solid var(--line)}.tier h3{grid-column:1;grid-row:1}.tier p{grid-column:2;grid-row:1 / span 2}.tier .n,.tier .unit{font:12px/1.5 var(--mono);color:var(--dim)}.tier .n{grid-column:1;grid-row:2;font-weight:bold}.tier .unit{grid-column:1;grid-row:3;margin-top:-8px}
-.chips{margin-top:25px;display:flex;flex-wrap:wrap;gap:10px 16px}.rb{font:14px/1.6 var(--mono);background:none;border:0;padding:0;text-align:left;cursor:default}.chips .rb{color:var(--ink)}.chips .rb:hover{text-decoration:underline}.method .lab{font-weight:700}.method .lab b{font-size:12px;font-weight:400;color:var(--dim);margin-left:8px}.method pre{font:12px/1.8 var(--mono);overflow-x:auto;white-space:pre-wrap;overflow-wrap:anywhere}.initrow{border-top:1px solid var(--line);padding:25px 0;display:flex;flex-wrap:wrap;gap:16px;align-items:center}.initrow span{flex:1 1 240px;color:var(--dim);font-size:14px}.copy{border:1px solid var(--line);background:transparent;padding:7px 14px!important;font:12px/1.5 var(--mono)}.copy:hover{border-color:var(--ink)}.cmdline{display:flex;align-items:center;gap:10px;min-width:0;max-width:100%}.cmdline code{overflow-wrap:anywhere}.pr{color:var(--dim)}
-footer .wrap{border-top:1px solid var(--line);padding-block:24px 45px;display:flex;gap:16px 30px;flex-wrap:wrap;justify-content:space-between;color:var(--dim);font:12px/1.6 var(--mono)}.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);opacity:0;pointer-events:none;padding:10px 15px;background:var(--ink);color:var(--paper);font:12px/1.5 var(--mono);max-width:90vw}.toast.show{opacity:1}
-@media(max-width:700px){header .wrap{min-height:64px}.why,.panes{grid-template-columns:minmax(0,1fr);gap:26px}.pane.b{border-left:0;border-top:1px solid var(--line);padding-left:0}.tier,.guard,.method{display:block}.tier h3,.guard h3,.method .lab{margin-bottom:10px}.tier .n,.tier .unit{display:inline;margin:0}.tier p{margin-top:8px}.cta{gap:14px}.term-body{font-size:12px}nav a.opt{display:none}}
+:root{color-scheme:light;--paper:#f5f3ee;--ink:#242523;--muted:#595b56;--line:#c9c8c1;--asphalt:#252624;--chalk:#f5f3ee;--soft:#c7c8c1;--code:#eae8e1;--mono:ui-monospace,SFMono-Regular,Consolas,monospace;--sans:Arial,Helvetica,sans-serif;--serif:Georgia,'Times New Roman',serif;--gutter:clamp(22px,6vw,86px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--paper:#252624;--ink:#f5f3ee;--muted:#c7c8c1;--line:#51534e;--asphalt:#181917;--code:#333530}}
+:root[data-theme=dark]{color-scheme:dark;--paper:#252624;--ink:#f5f3ee;--muted:#c7c8c1;--line:#51534e;--asphalt:#181917;--code:#333530}
+:root[data-theme=light]{color-scheme:light}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 var(--sans);-webkit-font-smoothing:antialiased}a{color:inherit;text-underline-offset:4px}a:hover{text-decoration-thickness:2px}button{font:inherit;cursor:pointer}a:focus-visible,button:focus-visible,summary:focus-visible,pre:focus-visible{outline:2px solid currentColor;outline-offset:5px}.wrap{width:100%;max-width:1320px;margin:auto;padding-inline:var(--gutter)}h1,h2,p,pre{margin:0}h1,h2{font-family:var(--serif);font-weight:500;letter-spacing:-.048em;line-height:1.02}h1{font-size:clamp(54px,7.2vw,104px);max-width:10ch}h2{font-size:clamp(35px,4.3vw,61px);max-width:18ch}p{max-width:52ch}header .nav{display:flex;align-items:center;justify-content:space-between;gap:20px;min-height:80px;border-bottom:1px solid var(--line)}.brand{font:700 29px/1 var(--serif);letter-spacing:-.055em;text-decoration:none}nav{display:flex;align-items:center;gap:clamp(12px,2.8vw,32px);font-size:14px}nav a{text-decoration:none}nav a:hover{text-decoration:underline}.themetog{background:none;border:0;color:inherit;padding:6px 0;font-size:14px}.button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:10px 20px;background:var(--ink);color:var(--paper);border:1px solid var(--ink);text-decoration:none;font-weight:600;font-size:14px;border-radius:3px}.button:hover{opacity:.85}.secondary{background:transparent;color:var(--ink)}.hero{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);gap:clamp(36px,6vw,88px);align-items:center;padding-block:clamp(65px,10vw,135px)}.hero p{font-size:clamp(17px,1.6vw,21px);margin-top:25px;max-width:37ch}.actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:30px}.meta{font:12px/1.6 var(--mono);color:var(--muted);margin-top:18px}.demo{background:var(--asphalt);color:var(--chalk);min-width:0;border:1px solid #4b4d46;border-radius:4px}.sample{padding:clamp(16px,2.5vw,27px)}.sample+.sample{border-top:1px solid #50524c}.label{font:11px/1.5 var(--mono);letter-spacing:.07em;color:var(--soft);margin-bottom:13px}.demo pre{font:clamp(10px,1.08vw,14px)/1.9 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}.redacted{background:#f5f3ee;color:#252624;padding:1px 3px;box-decoration-break:clone;-webkit-box-decoration-break:clone}.unchanged{color:var(--soft)}.story{background:var(--asphalt);color:var(--chalk);padding-block:clamp(58px,8vw,105px)}.story .wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(32px,5vw,72px)}.story article+article{border-left:1px solid #62645d;padding-left:clamp(30px,5vw,72px)}.story p{color:var(--soft);margin-top:20px;font-size:17px}.privacy{text-align:center;padding-block:clamp(64px,9vw,115px)}.privacy h2,.privacy p{margin-inline:auto}.privacy p{margin-top:18px;color:var(--muted);font-size:18px}.proof{margin-top:25px;font:12px/1.7 var(--mono);color:var(--muted)}.privacy .details{display:inline-block;margin-top:20px;font-size:14px}.install{border-top:1px solid var(--line);padding-block:clamp(52px,7vw,92px);text-align:center}.install h2,.install p{margin-inline:auto}.install p{margin-top:16px;color:var(--muted)}.command{max-width:850px;margin:28px auto 0;background:var(--asphalt);color:var(--chalk);border-radius:4px;padding:20px;display:flex;gap:16px;align-items:flex-start;text-align:left}.command pre{flex:1;min-width:0;font:13px/1.9 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}.copy{background:transparent;border:1px solid #72746b;color:var(--chalk);border-radius:3px;padding:7px 12px;font:12px var(--mono)}.copy:hover{border-color:var(--chalk)}.install .alternatives{font-size:14px;margin-top:19px}.closing{font:italic 21px/1.5 var(--serif);color:var(--ink)!important;margin-top:34px!important}footer .wrap{border-top:1px solid var(--line);display:flex;justify-content:space-between;flex-wrap:wrap;gap:16px;padding-block:25px 40px;font:12px/1.6 var(--mono);color:var(--muted)}footer a+a{margin-left:16px}.toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);opacity:0;pointer-events:none;background:var(--ink);color:var(--paper);padding:12px 18px;border-radius:3px;max-width:90vw;font:13px/1.5 var(--mono)}.toast.show{opacity:1}
+@media(max-width:780px){.hero,.story .wrap{grid-template-columns:minmax(0,1fr)}.hero{padding-block:52px 64px}.story article+article{border-left:0;border-top:1px solid #62645d;padding-left:0;padding-top:35px}.demo pre{font-size:12px}.privacy,.install{text-align:left}.privacy h2,.privacy p,.install h2,.install p{margin-inline:0}.command{margin-inline:0}.privacy .details{margin-top:16px}nav{gap:13px}nav .nav-install{display:none}header .nav{min-height:64px}.actions .button{flex:1 1 auto}.command{padding:15px;gap:10px}.command pre{font-size:12px}.brand{font-size:25px}}
 </style>
 </head>
 <body>
-
-<header>
-  <div class="wrap">
-    <a class="mark" href="#top">redacted<span aria-hidden="true" style="display:inline-block;width:24px;height:10px;background:var(--ink);margin-left:6px"></span></a>
-    <nav>
-      <a class="opt" href="#why">Threat model</a>
-      <a class="opt" href="#detection">Detection</a>
-      <a href="#install">Install</a>
-      <a href="https://github.com/svn-arv/redacted">GitHub</a>
-      <button class="themetog" type="button" data-theme-toggle>Theme</button>
-    </nav>
-  </div>
-</header>
-
+<header class="wrap"><div class="nav"><a class="brand" href="#top">redacted</a><nav aria-label="Main navigation"><a href="https://github.com/svn-arv/redacted/blob/main/docs/REFERENCE.md">Docs</a><a href="https://github.com/svn-arv/redacted">GitHub</a><button type="button" class="themetog" data-theme-toggle>Theme</button><a class="button nav-install" href="#install">Install</a></nav></div></header>
 <main id="top">
-
-<!-- ============ hero ============ -->
-<div class="hero"><div class="wrap"><div class="grid">
-  <div>
-    <h1>The model doesn’t need your secrets.</h1>
-    <p class="sub">redacted is a local hook that removes secrets from tool output before your AI coding assistant reads it.</p>
-    <div class="cta"><a href="#install">Install redacted →</a><a href="https://github.com/svn-arv/redacted">View source</a></div>
-  </div>
-
-  <!-- real output. generated by running `redacted scrub` against this payload. -->
-  <div class="term">
-    <div class="term-head"><span>PostToolUse hook</span><span class="fired">2 secrets scrubbed</span></div>
-    <div class="term-body">
-      <div class="cmd"><span class="pr">$</span> heroku config -a billing-prod</div>
-      <div class="ln" style="--d:1.05s">
-        <!-- trailing space is load-bearing: the database_url pattern's character class
-             does not exclude "<", so without it the match eats the closing tag when this
-             page is fetched through a tool that has the hook installed. -->
-        <span class="raw">DATABASE_URL:          postgres://billing:EXAMPLEPASSWORD@db-1.internal/billing </span>
-        <span class="red">DATABASE_URL:          <span class="tag">[REDACTED:database_url ...ling]</span></span>
-      </div>
-      <div class="ln" style="--d:1.3s">
-        <span class="raw">NEW_RELIC_LICENSE_KEY: NRAK-EXAMPLEKEYEXAMPLEKEYNRAK</span>
-        <span class="red">NEW_RELIC_LICENSE_KEY: <span class="tag">[REDACTED:newrelic_key ...NRAK]</span></span>
-      </div>
-      <div class="plain">RACK_ENV:              production</div>
-    </div>
-    <div class="term-foot">Scanned on your machine. Clean lines pass through byte for byte.</div>
-  </div>
-</div></div></div>
-
-<!-- ============ threat model ============ -->
-<section id="why"><div class="wrap"><div class="why">
-  <div class="head">
-    <h2>The leak is in the output.</h2>
-    <p class="note">A command can look perfectly harmless and still return credentials.</p>
-  </div>
-  <div class="claims">
-    <div class="claim">
-      <h3>They ride along in ordinary output.</h3>
-      <p>A committed key in <code>git diff</code>. A token in a log line. A stack trace that dumps the environment on its way out.</p>
-    </div>
-    <div class="claim">
-      <h3>Some commands exist to print them.</h3>
-      <p><code>heroku config</code>, <code>kubectl get secret</code>, <code>aws secretsmanager get-secret-value</code>. Running them is the job, not a mistake.</p>
-    </div>
-    <div class="claim">
-      <h3>Command guards read the wrong thing.</h3>
-      <p>Deny lists and model judgment inspect the command string. An npm script, a make target, or a proxy CLI changes the string. The output is unchanged.</p>
-    </div>
-    <p class="after">Once a secret is in context it is in the transcript on disk and in every request that follows. <strong>redacted does not judge commands. It scrubs the output, whatever produced it.</strong></p>
-  </div>
-</div></div></section>
-
-<!-- ============ where it sits + before/after ============ -->
-<section><div class="wrap">
-  <h2>Filter the output.<br>Not the command.</h2>
-  <p class="note">redacted sits between the tools and the context window. Clean output passes through unchanged.</p>
-  <div class="pipe">
-    <span class="node">Bash, Read, Grep, WebFetch</span>
-    <span class="arw">&rarr;</span>
-    <span class="node self">redacted scrub</span>
-    <span class="arw">&rarr;</span>
-    <span class="node">context window</span>
-  </div>
-  <div>
-    <div class="exhibit-head"><span>Bash: git diff config/staging.env</span><span>3 secrets scrubbed</span></div>
-    <div class="panes">
-      <div class="pane a"><span class="cap">Without the hook</span>diff --git a/config/staging.env
-@@ -3,6 +3,7 @@ REGION=eu-west-1
- POOL_SIZE=12
--AWS_ACCESS_KEY_ID=AKIAEXAMPLEKEYID0001
-+AWS_ACCESS_KEY_ID=AKIAEXAMPLEKEYID0002
-+GITHUB_TOKEN=ghp_EXAMPLETOKENEXAMPLETOKENEXAMPLETOKEN
- LOG_LEVEL=info</div>
-      <div class="pane b"><span class="cap">What the model receives</span>diff --git a/config/staging.env
-@@ -3,6 +3,7 @@ REGION=eu-west-1
- POOL_SIZE=12
--AWS_ACCESS_KEY_ID=<span class="tag">[REDACTED:aws_access_key ...0001]</span>
-+AWS_ACCESS_KEY_ID=<span class="tag">[REDACTED:aws_access_key ...0002]</span>
-+GITHUB_TOKEN=<span class="tag">[REDACTED:github_token ...OKEN]</span>
- LOG_LEVEL=info</div>
-    </div>
-  </div>
+<section class="hero wrap" aria-labelledby="hero-title">
+<div><h1 id="hero-title">Code with confidence.</h1><p>Build with AI. Keep your secrets out of the conversation.</p><div class="actions"><a class="button" href="#install">Install redacted</a><a class="button secondary" href="https://github.com/svn-arv/redacted">View source</a></div><div class="meta">Claude Code &amp; OpenCode · MIT licensed</div></div>
+<div class="demo" aria-label="Example of tool output before and after redaction">
+<div class="sample"><div class="label">Before · tool output</div><pre>DATABASE_URL=postgres://admin:secret@db.example.com:5432/prod
+AWS_ACCESS_KEY_ID=AKIAEXAMPLEKEYID0001
+<span class="unchanged">APP_NAME=myapp</span></pre></div>
+<div class="sample"><div class="label">After · what the model reads</div><pre>DATABASE_URL=<span class="redacted">[REDACTED:database_url ...prod]</span>
+AWS_ACCESS_KEY_ID=<span class="redacted">[REDACTED:aws_access_key ...0001]</span>
+<span class="unchanged">APP_NAME=myapp</span></pre></div></div>
+</section>
+<section class="story"><div class="wrap">
+<article><h2>Even ordinary work can expose a secret.</h2><p>A log. A stack trace. A git diff. Credentials can slip into the output of everyday commands.</p></article>
+<article><h2>Keep the work moving.</h2><p>redacted removes matching secrets from supported tool output before your agent reads it. Everything else stays intact.</p></article>
 </div></section>
-
-<!-- ============ detection tiers ============ -->
-<section id="detection"><div class="wrap">
-  <div>
-    <h2 class="lede">How redacted finds secrets.</h2>
-    <p class="note">Signature and learned hits name what matched, as in [REDACTED:aws_access_key ...0001]. Keyed and entropy hits keep the key instead, as in KEY= [REDACTED ...abcd].</p>
-  </div>
-  <div class="tiers" style="margin-top:36px">
-    <div class="tier lead">
-      <span class="n">46</span>
-      <span class="unit">built-in patterns</span>
-      <h3>Vendor signatures</h3>
-      <p>AWS, GitHub, Stripe, OpenAI, Anthropic, Slack, Twilio and more, matched on each key's prefix and shape. Add your own in engine.yml.</p>
-    </div>
-    <div class="tier">
-      <span class="n">0</span>
-      <span class="unit">plaintext values stored</span>
-      <h3>Learned secrets</h3>
-      <p><code>redacted init</code> learns the values you pick from your .env and stores only a sha256, a length and, for prefixed keys, a shape. It replaces the keyword rules of 0.7.</p>
-    </div>
-    <div class="tier">
-      <span class="n">3.5</span>
-      <span class="unit">bits per character</span>
-      <h3>Entropy heuristic</h3>
-      <p>Off by default. When enabled, a KEY=value pair is redacted if the value runs 16 to 128 characters, mixes lowercase, uppercase and digits, and reaches this entropy.</p>
-    </div>
-  </div>
-</div></section>
-
-<!-- ============ coverage ============ -->
-<section><div class="wrap">
-  <h2 class="lede">Known secret formats.</h2>
-  <p class="note">See the <a href="https://github.com/svn-arv/redacted/blob/main/docs/REFERENCE.md">reference documentation</a> for all 46 patterns.</p>
-  <div class="chips">
-    <span class="rb">AWS</span>
-    <span class="rb">GitHub</span>
-    <span class="rb">Stripe</span>
-    <span class="rb">OpenAI</span>
-    <span class="rb">Anthropic</span>
-    <span class="rb">Google</span>
-    <span class="rb">Google Cloud</span>
-    <span class="rb">Slack</span>
-    <span class="rb">Twilio</span>
-    <span class="rb">SendGrid</span>
-    <span class="rb">HubSpot</span>
-    <span class="rb">DigitalOcean</span>
-    <span class="rb">GitLab</span>
-    <span class="rb">npm</span>
-    <span class="rb">PyPI</span>
-    <span class="rb">RubyGems</span>
-    <span class="rb">Sentry</span>
-    <span class="rb">New Relic</span>
-    <span class="rb">CircleCI</span>
-    <span class="rb">Private keys</span>
-    <span class="rb">JWTs</span>
-    <span class="rb">Database URLs</span>
-    <span class="rb">Credentialed URLs</span>
-  </div>
-</div></section>
-
-<!-- ============ guarantees ============ -->
-<section><div class="wrap">
-  <h2 class="lede">What stays on your machine.</h2>
-  <div class="guards">
-    <div class="guard">
-      <h3>Reach the network</h3>
-      <p>A single Rust binary that runs on your machine. No calls out, no telemetry, no account.</p>
-    </div>
-    <div class="guard">
-      <h3>Fail open</h3>
-      <p>If the hook errors, the output is withheld rather than passed through raw.</p>
-    </div>
-    <div class="guard">
-      <h3>Store a value</h3>
-      <p>Stats keep a timestamp, the tool name and per-pattern counts. Learned secrets are stored as a sha256 and a length. Never the text itself.</p>
-    </div>
-    <div class="guard">
-      <h3>Leave you guessing</h3>
-      <p>The last four characters stay, so the two rotated AWS keys above read as <code>...0001</code> and <code>...0002</code> without exposing either.</p>
-    </div>
-  </div>
-</div></section>
-
-<!-- ============ install ============ -->
-<section id="install"><div class="wrap">
-  <h2 class="lede">Install, then init.</h2>
-  <p class="note">redacted init learns secrets from your .env, shows the config and asks before writing it, then registers the PostToolUse hook. Safe to run again.</p>
-
-  <div class="methods">
-    <div class="method">
-      <div class="lab">curl <b>recommended</b></div>
-      <div class="cmdline"><code>curl -sSL https://raw.githubusercontent.com/svn-arv/redacted/main/install.sh | sh</code><button class="copy" type="button" data-copy="curl -sSL https://raw.githubusercontent.com/svn-arv/redacted/main/install.sh | sh">Copy</button></div>
-    </div>
-    <div class="method">
-      <div class="lab">Homebrew</div>
-      <pre><span class="pr">$</span> brew tap svn-arv/tap
-<span class="pr">$</span> brew install redacted</pre>
-    </div>
-    <div class="method">
-      <div class="lab">Cargo</div>
-      <pre><span class="pr">$</span> cargo install redacted-cli</pre>
-    </div>
-  </div>
-  <div class="initrow">
-    <code><span class="pr" style="color:var(--accent)">$</span> redacted init</code>
-    <span>Add <code>--local</code> to register the hook for this project only, or --env PATH to pick the env file.</span>
-    <button class="copy" type="button" data-copy="redacted init" style="padding:10px 18px">Copy</button>
-  </div>
-</div></section>
-
-</main>
-
-<footer><div class="wrap">
-  <span>redacted 1.1.0, written in Rust, MIT licensed</span>
-  <span><a href="https://github.com/svn-arv/redacted">github.com/svn-arv/redacted</a></span>
-  <span><a href="https://github.com/svn-arv/redacted/releases">Releases</a></span>
-</div></footer>
-
-<div class="toast" id="toast" role="status" aria-live="polite"></div>
-
+<section class="privacy wrap"><h2>Privacy, without the detours.</h2><p>No account. No cloud. Your secrets are checked on your own machine.</p><div class="proof">Local processing · Open source · No telemetry</div><a class="details" href="https://github.com/svn-arv/redacted/blob/main/docs/REFERENCE.md#what-it-detects">What it detects</a> &nbsp;·&nbsp; <a class="details" href="https://github.com/svn-arv/redacted/blob/main/docs/REFERENCE.md#known-limitations">Known limitations</a></section>
+<section class="install wrap" id="install"><h2>Ready when you are.</h2><p>Install once. Choose what to protect.</p><div class="command"><pre><code>curl -sSL https://raw.githubusercontent.com/svn-arv/redacted/main/install.sh | sh
+redacted init</code></pre><button type="button" class="copy" data-copy="curl -sSL https://raw.githubusercontent.com/svn-arv/redacted/main/install.sh | sh&#10;redacted init">Copy</button></div><p class="alternatives"><a href="https://github.com/svn-arv/redacted/blob/main/docs/REFERENCE.md#install">Homebrew, Cargo &amp; binaries</a> · <a href="https://github.com/svn-arv/redacted/blob/main/docs/REFERENCE.md#other-tools">OpenCode setup</a></p><p class="closing">A little less worry. A lot more flow.</p></section>
+</main><footer><div class="wrap"><span>redacted · Rust · MIT</span><span><a href="https://github.com/svn-arv/redacted">Source</a><a href="https://github.com/svn-arv/redacted/releases">Releases</a><a href="https://github.com/rmaw22/redacted-core">Core</a></span></div></footer><div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script>
 (function(){
   /* theme control: label names the mode it switches to, so it has to read the
