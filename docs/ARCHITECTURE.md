@@ -1,6 +1,6 @@
 # Architecture
 
-`redacted` reads tool output on stdin, removes secrets and writes the result on stdout. The CLI handles commands, configuration I/O, hooks, streaming, statistics, integrations, and distribution. Detection rules, shared configuration types, and secret learning live in [`redacted-core`](https://github.com/rmaw22/redacted-core/blob/main/docs/ARCHITECTURE.md).
+`redacted` reads tool output on stdin, removes secrets and writes the result on stdout. The CLI handles commands, configuration I/O, hooks, streaming, statistics, integrations, and distribution. Detection rules, shared configuration types, and secret learning are maintained in [`redacted-core`](https://github.com/rmaw22/redacted-core/blob/main/docs/ARCHITECTURE.md). The CLI compiles a pinned source snapshot as its own `redacted_core` library target; `CORE_REVISION` records the commit and `scripts/sync-core.sh` imports updates.
 
 ## Data flow
 

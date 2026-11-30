@@ -23,16 +23,15 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Require the crates.io source for redacted-core
+      - name: Verify embedded core and registry-only dependencies
         shell: bash
         run: |
+          test -s CORE_REVISION
+          test -s vendor/redacted-core/LICENSE
           cargo metadata --locked --no-deps --format-version 1 | jq -e '
-            [.packages[].dependencies[] | select(.name == "redacted-core")]
-            | length > 0 and all(.[]; .source == "registry+https://github.com/rust-lang/crates.io-index")
-          ' > /dev/null || {
-            echo 'Switch both redacted-core dependencies to crates.io in Cargo.toml and refresh Cargo.lock before releasing.' >&2
-            exit 1
-          }
+            [.packages[].dependencies[]]
+            | all(.[]; .source == "registry+https://github.com/rust-lang/crates.io-index")
+          ' > /dev/null
 
       # Verify the registry package before creating GitHub or Homebrew releases.
       - run: cargo package --locked

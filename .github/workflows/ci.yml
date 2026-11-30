@@ -28,6 +28,6 @@ jobs:
 
       - run: cargo test --locked
 
-      - run: cargo package --locked --list
+      - run: cargo package --locked
 
       - run: sh scripts/migration-check.sh
