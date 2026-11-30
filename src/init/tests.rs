@@ -194,13 +194,105 @@ fn picker_row_shows_key_and_hint_never_the_prefix_or_value() {
 }
 
 #[test]
-fn rotated_key_row_shows_the_exact_prefix_a_shape_would_store() {
+fn learn_creates_an_exact_hash_entry_even_for_a_value_with_a_shape() {
     let value = "Kopi-Susu-2026-x9";
+    assert!(derive_shape(value).is_some());
+    let entry = learn("DB_PASS", value).unwrap();
+    assert_eq!(entry.name, "db_pass");
+    assert_eq!(entry.sha256, redacted_core::scrub::sha256_hex(value));
+    assert_eq!(entry.byte_len, value.len());
+    assert_eq!(entry.shape, None);
+}
+
+#[test]
+fn rejected_picker_rows_show_the_reason_without_the_value() {
+    for (key, value, reason) in [
+        ("PORT", "3000", "too short"),
+        ("PIN", "Pw9xQz7", "too short"),
+        (
+            "GREETING",
+            "hello there world",
+            "cannot match (contains spaces)",
+        ),
+    ] {
+        let result = learn(key, value);
+        assert_eq!(result.as_ref().unwrap_err(), &reason);
+        assert_eq!(
+            picker_row(key, value, &result, &[]),
+            format!("{key}  {reason}")
+        );
+    }
+    assert!(learn("PIN", "Pw9xQz7k").is_ok());
+}
+
+#[test]
+fn derive_shape_requires_a_short_separated_prefix() {
+    let stripe = format!("sk_live_{}", "Ab1".repeat(8));
+    let github = format!("ghp_{}", "aB3".repeat(12));
+    let slack = format!("xoxb-{}-{}", "1".repeat(12), "2".repeat(12));
+    let hubspot = format!("pat-na1-{}0a1b2c3d4e5f", "0a1b-".repeat(4));
+    let aws = format!("AKIA{}", "Q7".repeat(8));
+    let langsmith = format!("lsv2_pt_{}", "Zz9".repeat(10));
+    for (sample, expected) in [
+        (stripe.as_str(), Some(r"\bsk_live_[a-zA-Z0-9]{20,28}\b")),
+        (&github, Some(r"\bghp_[a-zA-Z0-9]{32,40}\b")),
+        (&slack, Some(r"\bxoxb\-[0-9-]{21,29}\b")),
+        (&hubspot, Some(r"\bpat\-na1\-[a-z0-9-]{28,36}\b")),
+        (&langsmith, Some(r"\blsv2_pt_[a-zA-Z0-9]{26,34}\b")),
+        ("abc_xy", Some(r"\babc_[a-z]{1,6}\b")),
+        (&aws, None),
+        ("abcdefghijklm_nopqrstu", None),
+        ("a_bcdefghijk", None),
+        ("key_abc/def+ghi=", None),
+        ("abc_", None),
+    ] {
+        assert_eq!(derive_shape(sample).as_deref(), expected, "{sample}");
+    }
+}
+
+#[test]
+fn rotated_key_picker_applies_only_the_chosen_shape_to_the_matching_entry() {
+    let pairs = [
+        ("KNOWN_ALIAS", "old-Value-123"),
+        ("NO_PREFIX", "Pw9xQz7k"),
+        ("DB_PASS", "Kopi-Susu-2026-x9"),
+        ("DB_ALIAS", "Kopi-Susu-2026-x9"),
+        ("CACHE_PASS", "cache-prefix-x7y8"),
+    ]
+    .map(|(key, value)| (key.to_owned(), value.to_owned()));
+    let known = [learn("KNOWN", &pairs[0].1).unwrap()];
+    let mut chosen: Vec<_> = pairs
+        .iter()
+        .map(|pair| (pair, learn(&pair.0, &pair.1).unwrap()))
+        .collect();
+    let mut choices = rotated_key_choices(&chosen, &known);
     assert_eq!(
-        rotated_key_row("DB_PASS", value).as_deref(),
-        Some(r#"DB_PASS  stores "Kopi-Susu-" in plain text"#)
+        choices.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        [
+            r#"DB_PASS  stores "Kopi-Susu-" in plain text"#,
+            r#"CACHE_PASS  stores "cache-" in plain text"#,
+        ]
     );
-    assert_eq!(rotated_key_row("DB_PASS", "Pw9xQz7k"), None);
+    apply_rotated_key_choices(&mut chosen, Vec::new());
+    assert!(chosen.iter().all(|(_, entry)| entry.shape.is_none()));
+
+    apply_rotated_key_choices(&mut chosen, vec![choices.remove(1)]);
+    assert!(chosen[..4].iter().all(|(_, entry)| entry.shape.is_none()));
+    assert_eq!(chosen[4].1.shape, derive_shape(&pairs[4].1));
+
+    let existing = merge_learned_into_config("", &known).unwrap();
+    let selected: Vec<_> = chosen.into_iter().map(|(_, entry)| entry).collect();
+    let merged = merge_learned_into_config(&existing, &selected).unwrap();
+    let config: config::Config = serde_yaml::from_str(&merged).unwrap();
+    assert_eq!(
+        config.learned,
+        [
+            known[0].clone(),
+            selected[1].clone(),
+            selected[2].clone(),
+            selected[4].clone()
+        ]
+    );
 }
 
 #[test]

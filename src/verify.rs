@@ -17,6 +17,7 @@ enum CheckStatus {
     Fail,
     Skip,
     Warn,
+    Info,
 }
 
 impl CheckStatus {
@@ -26,6 +27,7 @@ impl CheckStatus {
             CheckStatus::Fail => "FAIL",
             CheckStatus::Skip => "SKIP",
             CheckStatus::Warn => "WARN",
+            CheckStatus::Info => "INFO",
         }
     }
 }
@@ -348,8 +350,7 @@ fn check_learned(cwd: Option<&Path>, config: &Config) -> Vec<Check> {
     out
 }
 
-/// A shape is either ticked in `init` or left by an older init, which stored one
-/// for every prefixed value; the config cannot tell them apart, so it is flagged, never removed.
+/// List stored shapes so users can review which prefixes the config retains.
 fn check_learned_shapes(config: &Config) -> Option<Check> {
     let shaped: Vec<&str> = config
         .learned
@@ -362,9 +363,9 @@ fn check_learned_shapes(config: &Config) -> Option<Check> {
     }
     Some(Check::new(
         "learned shapes",
-        CheckStatus::Warn,
+        CheckStatus::Info,
         format!(
-            "{}: shape keeps the start of the value in plain text; fine if ticked under Also catch rotated keys, otherwise delete the shape: line in ~/.config/redacted/config.yaml",
+            "{}: each shape stores a prefix in plain text. Remove the shape: field in ~/.config/redacted/config.yaml to use exact-hash matching only",
             shaped.join(", ")
         ),
     ))

@@ -69,6 +69,7 @@ What `init` does, in order:
    - On a re-run, rows already in the global config start ticked: `learned` (same key and value), `learned as <name>` (same value under another key) or `new value, kept as <name>_2` (same key, new value). Unticking one never removes the stored entry.
    - Not learnable, shown with the reason: under 8 characters (`too short`) or containing whitespace (`cannot match (contains spaces)`).
 5. Offers `Also catch rotated keys for:` for new values with eligible prefixes. Each row shows the prefix it would store in plain text. Leave the rows unchecked for exact-hash matching.
+   - To add rotated-key matching for an eligible value you already learned, save a copy of its `learned` entry, remove that entry from `~/.config/redacted/config.yaml`, and rerun `redacted init --env PATH` with the file containing the value. Select the value in both pickers and confirm the write. Restore the saved entry if you cancel or the write fails.
 6. Prints the merged `~/.config/redacted/config.yaml` and asks `Write it?` (default No).
    - No: exits 1 with `init: nothing written`. The hook is not installed.
    - Yes: writes the file with mode 0600, sets `version: 2`, merges `learned` entries by name and keeps every other key.
@@ -193,7 +194,7 @@ The shared engine supports `email`, `phone`, `credit_card`, `iban`,
 `whitelist` disables patterns by name. To keep a specific email address
 visible, add it to `allow_values` in `engine.yml`, for example
 `'^jane@acme\.dev$'`. See the shared engine's PII reference for formats
-and matching rules. [PII reference](https://github.com/rmaw22/redacted-core/blob/main/docs/REFERENCE.md#pii-opt-in)
+and matching rules. [PII reference](https://github.com/rmaw22/redacted-core/blob/42c08185d9542d244c5f7816b913b46963498cf4/docs/REFERENCE.md#pii-opt-in)
 
 ## Configuration
 
@@ -275,7 +276,7 @@ Prints one line per check and exits 1 when any check fails.
 | `test scrub` | FAIL when the built-in patterns miss a sample database URL. |
 | `learned secrets` | Config version, number of learned entries, heuristic on or off. |
 | `protection` | WARN when only vendor signatures are active. |
-| `learned shapes` | WARN for entries with a shape, which stores a prefix in plain text. |
+| `learned shapes` | INFO listing entries whose shapes store prefixes in plain text. |
 | `project learned` | WARN when `.redacted.yaml` holds `learned` entries, which are ignored. |
 
 ## Stats

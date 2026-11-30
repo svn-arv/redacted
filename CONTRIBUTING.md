@@ -54,7 +54,7 @@ core version is published, switch both dependency entries to the registry
 version, refresh `Cargo.lock`, and run `cargo package --locked` so all release
 artifacts use the registry source.
 
-Bump `version` in `Cargo.toml` to match the tag (it is what `--version` prints), then tag and push. The workflow checks the version and verifies the Cargo package before distribution. GoReleaser builds binaries for all platforms, creates the GitHub release and updates the Homebrew tap, then `cargo publish` pushes the crate to crates.io (needs the `CARGO_REGISTRY_TOKEN` secret).
+Bump `version` in `Cargo.toml` to match the tag (it is what `--version` prints), then tag and push. The workflow checks the version, requires crates.io as the source for `redacted-core`, and verifies the Cargo package before distribution. GoReleaser builds binaries for all platforms, creates the GitHub release and updates the Homebrew tap, then `cargo publish` pushes the crate to crates.io (needs the `CARGO_REGISTRY_TOKEN` secret).
 
 ```bash
 git tag vX.Y.Z

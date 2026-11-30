@@ -2,6 +2,7 @@
 //! install the hook.
 
 use std::collections::HashSet;
+use std::fmt;
 use std::fs;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -138,34 +139,52 @@ fn pick_rotated_keys(
     mut chosen: Vec<Chosen<'_>>,
     known: &[LearnedSecret],
 ) -> Result<Vec<LearnedSecret>, String> {
-    let mut hashes: HashSet<&str> = known.iter().map(|entry| entry.sha256.as_str()).collect();
-    let (indices, rows): (Vec<_>, Vec<_>) = chosen
-        .iter()
-        .enumerate()
-        .filter_map(|(index, ((key, value), entry))| {
-            // The merge keeps the first entry for each hash. Offer that row only.
-            if !hashes.insert(&entry.sha256) {
-                return None;
-            }
-            Some((index, rotated_key_row(key, value)?))
-        })
-        .unzip();
-    if !rows.is_empty() {
-        let picked = MultiSelect::new("Also catch rotated keys for:", rows)
+    let choices = rotated_key_choices(&chosen, known);
+    if !choices.is_empty() {
+        let picked = MultiSelect::new("Also catch rotated keys for:", choices)
             .with_help_message("optional, skip with enter")
-            .raw_prompt()
+            .prompt()
             .map_err(|e| e.to_string())?;
-        for row in picked {
-            let ((_, value), entry) = &mut chosen[indices[row.index]];
-            entry.shape = derive_shape(value);
-        }
+        apply_rotated_key_choices(&mut chosen, picked);
     }
     Ok(chosen.into_iter().map(|(_, entry)| entry).collect())
 }
 
-fn rotated_key_row(key: &str, value: &str) -> Option<String> {
-    let prefix = shape_prefix(value)?;
-    Some(format!("{key}  stores {prefix:?} in plain text"))
+struct RotatedKeyChoice {
+    entry_index: usize,
+    label: String,
+}
+
+impl fmt::Display for RotatedKeyChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+fn rotated_key_choices(chosen: &[Chosen<'_>], known: &[LearnedSecret]) -> Vec<RotatedKeyChoice> {
+    let mut hashes: HashSet<&str> = known.iter().map(|entry| entry.sha256.as_str()).collect();
+    chosen
+        .iter()
+        .enumerate()
+        .filter_map(|(entry_index, ((key, value), entry))| {
+            // The merge keeps the first entry for each hash. Offer that row only.
+            if !hashes.insert(&entry.sha256) {
+                return None;
+            }
+            let prefix = shape_prefix(value)?;
+            Some(RotatedKeyChoice {
+                entry_index,
+                label: format!("{key}  stores {prefix:?} in plain text"),
+            })
+        })
+        .collect()
+}
+
+fn apply_rotated_key_choices(chosen: &mut [Chosen<'_>], picked: Vec<RotatedKeyChoice>) {
+    for choice in picked {
+        let ((_, value), entry) = &mut chosen[choice.entry_index];
+        entry.shape = derive_shape(value);
+    }
 }
 
 /// Registers the hook globally or for this project, then warns when only the
