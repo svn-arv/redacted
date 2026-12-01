@@ -43,7 +43,8 @@ fn prompt_and_install(
         Some(path) => learn_from_env(&path, &home)?,
         None => println!("No .env file found; installing the hook only."),
     }
-    install(format, local, &cwd, &home)
+    let path = hook_path(format, local, if local { &cwd } else { &home });
+    install(format, local, &path, &home)
 }
 
 /// The only `.env*` file in `cwd`, or the user's pick when there are several.
@@ -188,24 +189,20 @@ fn apply_rotated_key_choices(chosen: &mut [Chosen<'_>], picked: Vec<RotatedKeyCh
 
 /// Registers the hook globally or for this project, then warns when only the
 /// vendor tier would be active.
-fn install(format: Format, local: bool, cwd: &Path, home: &Path) -> Result<(), String> {
+fn install(format: Format, local: bool, path: &Path, home: &Path) -> Result<(), String> {
     // Loaded before anything is written: a hook over a malformed config would withhold every output.
     // The global config alone (no cwd), so a re-run with no .env does not warn a user who has entries.
     let global_config = config::load(Some(home), None)?;
     let scope = if local { "local" } else { "global" };
-    let hook_path = hook_path(format, local, if local { cwd } else { home });
     let bin = this_executable_path()?;
     let binary = if format.uses_plugin() {
-        plugin::install(&hook_path, &bin, format)?;
+        plugin::install(path, &bin, format)?;
         format!("{bin} (REDACTED_BIN overrides it)")
     } else {
-        settings::install_hook(&hook_path, &bin, format)?;
+        settings::install_hook(path, &bin, format)?;
         bin
     };
-    println!(
-        "Installed redacted hook ({scope}) in {}",
-        hook_path.display()
-    );
+    println!("Installed redacted hook ({scope}) in {}", path.display());
     println!("Binary: {binary}");
     if config::is_vendor_only(&global_config) {
         println!("\nNotice: {}", config::VENDOR_ONLY_NOTICE);
