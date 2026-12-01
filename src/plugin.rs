@@ -93,7 +93,7 @@ fn binary_exists(binary: &Path) -> bool {
 }
 
 pub fn remove(path: &Path, format: Format) -> Result<bool, String> {
-    if !read(path)?.is_some_and(|text| text.starts_with(source(format).1)) {
+    if !is_registered(path, format)? {
         return Ok(false);
     }
     match fs::remove_file(path) {
@@ -101,4 +101,8 @@ pub fn remove(path: &Path, format: Format) -> Result<bool, String> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(format!("removing {}: {e}", path.display())),
     }
+}
+
+pub fn is_registered(path: &Path, format: Format) -> Result<bool, String> {
+    Ok(read(path)?.is_some_and(|text| text.starts_with(source(format).1)))
 }

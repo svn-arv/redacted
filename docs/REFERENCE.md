@@ -45,37 +45,39 @@ Download from [GitHub Releases](https://github.com/svn-arv/redacted/releases) fo
 ## Setup: `redacted init`
 
 ```bash
-redacted init                      # learn from .env*, hook in ~/.claude/settings.json
-redacted init --local              # hook in .claude/settings.local.json instead
+redacted init                      # choose terminal agents and learn from .env*
+redacted init --local              # install the selected hooks for this project
 redacted init --env .env.production
+redacted init --format codex       # set up Codex directly
 ```
 
 | Flag | Effect |
 | --- | --- |
-| *(none)* | Hook goes to `~/.claude/settings.json` (all projects). |
-| `--local` | Hook goes to `.claude/settings.local.json` (this project). Learned entries still go to the global config. |
+| *(none)* | Pick one or more terminal agents and install their hooks for all projects. |
+| `--local` | Install the selected hooks for this project. Learned entries still go to the global config. |
 | `--env PATH` | Learn from this file and skip the `.env*` search. |
-| `--format FORMAT` | Install hooks or a plugin for the selected CLI. [Supported formats](#other-tools) |
+| `--format FORMAT` | Skip agent selection and set up one CLI. [Supported formats](#other-tools) |
 
 What `init` does, in order:
 
 1. Requires an interactive terminal. Without one it exits 1 with `init needs an interactive terminal`.
-2. Picks the env file: `--env PATH`, or the `.env*` files in the current directory.
+2. Opens a multi-select for terminal agents unless you pass `--format`. Existing Redacted registrations in the chosen scope start checked. On a fresh setup, Claude Code starts checked. Use Space to toggle an agent and Enter to continue.
+3. Picks the env file: `--env PATH`, or the `.env*` files in the current directory.
    - Names containing `example`, `sample` or `template` are skipped.
    - One file is used directly. Several open a picker.
-   - None found: it installs the hook only.
-3. Reads `KEY=value` lines. Handles `export` and quotes. Commented-out assignments are offered too, since they leak like live ones; prose comments are skipped. Skips empty values.
-4. Shows a multi-select, `Secrets to learn:`. Each row shows the key, the last 4 characters (values of 12+ characters only) and whether the value is already learned.
+   - If no env file is found, installs the selected hooks.
+4. Reads `KEY=value` lines. Handles `export` and quotes. Commented-out assignments are offered too, since they leak like live ones; prose comments are skipped. Skips empty values.
+5. Shows a multi-select, `Secrets to learn:`. Each row shows the key, the last 4 characters (values of 12+ characters only) and whether the value is already learned.
    - Pre-ticked: values with at least 2 of {lowercase, uppercase, digit, other}. So `development` and `3000` start unticked.
    - On a re-run, rows already in the global config start ticked: `learned` (same key and value), `learned as <name>` (same value under another key) or `new value, kept as <name>_2` (same key, new value). Unticking one never removes the stored entry.
    - Not learnable, shown with the reason: under 8 characters (`too short`) or containing whitespace (`cannot match (contains spaces)`).
-5. Offers `Also catch rotated keys for:` for new values with eligible prefixes. Each row shows the prefix it would store in plain text. Leave the rows unchecked for exact-hash matching.
+6. Offers `Also catch rotated keys for:` for new values with eligible prefixes. Each row shows the prefix it would store in plain text. Leave the rows unchecked for exact-hash matching.
    - To add rotated-key matching for an eligible value you already learned, save a copy of its `learned` entry, remove that entry from `~/.config/redacted/config.yaml`, and rerun `redacted init --env PATH` with the file containing the value. Select the value in both pickers and confirm the write. Restore the saved entry if you cancel or the write fails.
-6. Prints the merged `~/.config/redacted/config.yaml` and asks `Write it?` (default No).
-   - No: exits 1 with `init: nothing written`. The hook is not installed.
+7. Prints the merged `~/.config/redacted/config.yaml` and asks `Write it?` (default No).
+   - No: exits 1 with `init: nothing written`.
    - Yes: writes the file with mode 0600, sets `version: 2`, merges `learned` entries by name and keeps every other key.
-7. Registers the selected integration with the absolute path of the running binary. Claude Code gets `UserPromptSubmit`, `PreToolUse`, and `PostToolUse`. Existing redacted hooks are upgraded and other hook commands are kept.
-8. Prints a notice when only vendor signatures are active (no learned entries, heuristic off).
+8. Registers the selected integrations with the absolute path of the running binary. Claude Code gets `UserPromptSubmit`, `PreToolUse`, and `PostToolUse`. Rerun `init` to add or upgrade hooks. To remove a registration, run `redacted uninstall --format FORMAT`.
+9. Prints a notice when only vendor signatures are active (no learned entries, heuristic off).
 
 Safe to run again.
 
@@ -264,7 +266,7 @@ allow_values: # a match whose value fits one of these is kept
 redacted verify
 ```
 
-Prints one line per check and exits 1 when any check fails. Pass the same `--format` as during installation.
+Prints one line per check and exits 1 when any check fails. Pass `--format` for the agent you want to verify. Claude Code is the default for `verify`.
 
 | Check | Result |
 | --- | --- |
@@ -342,11 +344,11 @@ printf 'key AKIAEXAMPLEKEYID0001\n' | redacted scrub
 # stderr: [redacted] 1 secret(s) scrubbed
 ```
 
-Run `redacted init --format FORMAT` for the target CLI. Add `--local` for the project path shown below. The same format also works with `verify` and `uninstall`.
+Run `redacted init` to pick terminal agents, or pass `--format FORMAT` to select one directly. Add `--local` for the project path shown below. The same format also works with `verify` and `uninstall`.
 
 | CLI | Format | Blocks secret-bearing prompts | Blocks tool calls with secrets in their arguments | Redacts tool results |
 | --- | --- | --- | --- | --- |
-| Claude Code | `claude` (default) | Yes | Yes | Yes |
+| Claude Code | `claude` | Yes | Yes | Yes |
 | OpenCode 1.x | `opencode` | Yes | Yes | Yes |
 | Codex CLI | `codex` | Yes | Yes | Yes |
 | Gemini CLI | `gemini` | Yes | Yes | Yes |
