@@ -165,7 +165,7 @@ fn scrub_tool_response(
     // reason may summarize, the replacement may not: it stands in for the result.
     let updated = match response {
         Value::String(_) => Value::String(result.text.clone()),
-        other => scrub_json(other, scrub),
+        other => scrub_json(other, &mut |text| scrub(text)),
     };
     let block = block_output(tool_name, &result.counts_by_pattern, &result.text, updated)?;
     Ok((block, result.counts_by_pattern))
@@ -209,7 +209,7 @@ fn collect_strings(value: &Value, strings: &mut Vec<String>) {
     }
 }
 
-pub(crate) fn scrub_json(value: &Value, scrub: &dyn Fn(&str) -> ScrubResult) -> Value {
+pub(crate) fn scrub_json(value: &Value, scrub: &mut dyn FnMut(&str) -> ScrubResult) -> Value {
     match value {
         Value::String(s) => Value::String(scrub(s).text),
         Value::Object(map) => Value::Object(
@@ -222,6 +222,21 @@ pub(crate) fn scrub_json(value: &Value, scrub: &dyn Fn(&str) -> ScrubResult) -> 
         }
         other => other.clone(),
     }
+}
+
+pub(crate) fn scrub_json_with_counts(
+    value: &Value,
+    scrub: &dyn Fn(&str) -> ScrubResult,
+) -> (Value, BTreeMap<String, usize>) {
+    let mut counts = BTreeMap::new();
+    let scrubbed = scrub_json(value, &mut |text| {
+        let result = scrub(text);
+        for (pattern, count) in &result.counts_by_pattern {
+            *counts.entry(pattern.clone()).or_insert(0) += count;
+        }
+        result
+    });
+    (scrubbed, counts)
 }
 
 fn marker_lines(scrubbed: &str) -> String {

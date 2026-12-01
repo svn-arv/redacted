@@ -9,17 +9,18 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use serde_json::Value;
 
 use crate::config::{self, Config, ConfigError, EngineConfig};
-use crate::{hook, init, opencode, pre_hook, stats, stream, verify};
+use crate::integration::{self, HookEvent};
+use crate::{hook, init, opencode, stats, stream, verify};
 use redacted_core::scrub::Scrubber;
 
 #[derive(Parser)]
 #[command(
     name = "redacted",
-    about = "A hook that redacts secrets from tool output before your AI assistant sees them",
+    about = "Protect secrets in AI coding assistants' prompts and tool calls",
     disable_version_flag = true
 )]
 struct Cli {
@@ -33,17 +34,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum CliCommand {
     /// Scrub secrets from a hook payload (stdin -> stdout)
-    Scrub {
-        /// Scrub and print each line as it arrives, never reading stdin as a hook payload
-        #[arg(long)]
-        stream: bool,
-        /// Also read the project config in DIR (--stream or --format opencode only)
-        #[arg(long, value_name = "DIR")]
-        cwd: Option<PathBuf>,
-        /// The hook contract stdin and stdout speak
-        #[arg(long, value_enum, default_value_t = Format::Claude, conflicts_with = "stream")]
-        format: Format,
-    },
+    Scrub(ScrubArgs),
     /// Check that redacted is installed and working
     Verify {
         /// The tool whose hook registration is checked
@@ -57,7 +48,7 @@ enum CliCommand {
         /// Env file to learn from (skips the .env* search in this directory)
         #[arg(long = "env", value_name = "ENV")]
         env_file: Option<PathBuf>,
-        /// Install for this project only (.claude/settings.local.json, or .opencode/plugins/)
+        /// Install for this project only
         #[arg(long)]
         local: bool,
         /// The tool to install the hook for
@@ -72,7 +63,7 @@ enum CliCommand {
     },
     /// Remove the redacted hook (keeps the config)
     Uninstall {
-        /// Remove from this project only (.claude/settings.local.json, or .opencode/plugins/)
+        /// Remove from this project only
         #[arg(long)]
         local: bool,
         /// The tool to remove the hook from
@@ -81,13 +72,54 @@ enum CliCommand {
     },
 }
 
+#[derive(Args)]
+struct ScrubArgs {
+    /// Scrub and print each line as it arrives, never reading stdin as a hook payload
+    #[arg(long)]
+    stream: bool,
+    /// Also read the project config in DIR (streaming or native plugins only)
+    #[arg(long, value_name = "DIR")]
+    cwd: Option<PathBuf>,
+    /// The hook contract stdin and stdout speak
+    #[arg(long, value_enum, default_value_t = Format::Claude, conflicts_with = "stream")]
+    format: Format,
+    /// The lifecycle event being handled
+    #[arg(long, value_enum, conflicts_with = "stream")]
+    event: Option<HookEvent>,
+}
+
 /// The coding assistant whose hook contract `scrub`, `init`, `uninstall` and `verify` speak.
 #[derive(Clone, Copy, PartialEq, ValueEnum)]
 pub enum Format {
-    /// Claude Code's PostToolUse and PreToolUse hooks
+    /// Claude Code
     Claude,
-    /// OpenCode's `tool.execute.after` plugin hook
+    /// OpenCode
     Opencode,
+    /// Codex CLI
+    Codex,
+    /// Gemini CLI
+    Gemini,
+    /// GitHub Copilot CLI
+    Copilot,
+    /// Amp
+    Amp,
+}
+
+impl Format {
+    pub fn uses_plugin(self) -> bool {
+        matches!(self, Self::Opencode | Self::Amp)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Opencode => "opencode",
+            Self::Codex => "codex",
+            Self::Gemini => "gemini",
+            Self::Copilot => "copilot",
+            Self::Amp => "amp",
+        }
+    }
 }
 
 /// Runs the CLI. Commands return `Err(message)` on failure; this is the one
@@ -99,19 +131,7 @@ pub fn run() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let result = match cli.command {
-        Some(CliCommand::Scrub {
-            stream: true, cwd, ..
-        }) => stream::run(cwd.as_deref()),
-        Some(CliCommand::Scrub {
-            format: Format::Opencode,
-            cwd,
-            ..
-        }) => run_opencode_scrub(cwd.as_deref()),
-        // Claude Code's payload carries its own cwd.
-        Some(CliCommand::Scrub { cwd: Some(_), .. }) => {
-            Err("scrub: --cwd needs --stream or --format opencode".to_string())
-        }
-        Some(CliCommand::Scrub { .. }) => run_scrub(),
+        Some(CliCommand::Scrub(args)) => run_scrub_command(args),
         Some(CliCommand::Verify { format }) => verify::run(format),
         Some(CliCommand::Stats) => show_stats(),
         Some(CliCommand::Init {
@@ -136,20 +156,49 @@ pub fn run() -> ExitCode {
     }
 }
 
+fn run_scrub_command(args: ScrubArgs) -> Result<(), String> {
+    let ScrubArgs {
+        stream,
+        cwd,
+        format,
+        event,
+    } = args;
+    if stream {
+        return stream::run(cwd.as_deref());
+    }
+    if cwd.is_some() && !format.uses_plugin() {
+        return Err("scrub: --cwd needs --stream or a native plugin format".into());
+    }
+    match (format, event) {
+        (Format::Claude, None) => run_scrub(false),
+        (Format::Claude, Some(HookEvent::AfterTool)) => run_scrub(true),
+        (Format::Opencode, None | Some(HookEvent::AfterTool)) => run_opencode_scrub(cwd.as_deref()),
+        (_, Some(event)) => integration::run(format, event, cwd.as_deref()),
+        (_, None) => Err("scrub: this format needs --event".into()),
+    }
+}
+
 /// Once stdin is read, hook mode always succeeds, so Claude Code never sees a
 /// failed hook; only raw-text mode, run by hand, can still fail.
-fn run_scrub() -> Result<(), String> {
+fn run_scrub(hook_only: bool) -> Result<(), String> {
     let mut stdin_bytes = Vec::new();
-    io::stdin()
-        .read_to_end(&mut stdin_bytes)
-        .map_err(|e| format!("scrub: read stdin: {e}"))?;
-    let is_hook_payload = looks_like_hook_payload(&stdin_bytes);
+    if let Err(e) = io::stdin().read_to_end(&mut stdin_bytes) {
+        if !hook_only {
+            return Err(format!("scrub: read stdin: {e}"));
+        }
+        stdin_bytes.clear();
+    }
     let payload: Value = serde_json::from_slice(&stdin_bytes).unwrap_or(Value::Null);
-    // Before config loads: a broken config or ignore_internal_tools must not stop the Monitor rewrite.
-    if payload_string(&payload, "hook_event_name") == "PreToolUse" {
-        let out = pre_hook::respond(&payload, std::env::current_exe());
-        let _ = io::stdout().write_all(&out);
-        return Ok(());
+    // Older Claude installations run bare `redacted scrub` for Monitor.
+    if !hook_only
+        && let Some(&(event, _)) =
+            integration::events(Format::Claude)
+                .iter()
+                .find(|(event, name)| {
+                    *event != HookEvent::AfterTool && payload["hook_event_name"] == *name
+                })
+    {
+        return integration::write_response(Format::Claude, event, &payload, None);
     }
     // An absent or empty cwd reads no project config, not one under the process cwd.
     let cwd = payload
@@ -164,7 +213,7 @@ fn run_scrub() -> Result<(), String> {
         .and_then(|config| Ok((config, config::load_engine(home_dir, cwd)?)));
 
     // Test mode: anything but a JSON object is scrubbed as raw text.
-    if !is_hook_payload {
+    if !hook_only && !looks_like_hook_payload(&stdin_bytes) {
         let scrubber = loaded
             .map_err(String::from)
             .and_then(|(config, engine_config)| Scrubber::new(&config, &engine_config))
@@ -281,7 +330,7 @@ fn mark_session_notified(session: &str) -> bool {
     true
 }
 
-fn record_stats(tool: &str, counts_by_pattern: &BTreeMap<String, usize>) {
+pub(crate) fn record_stats(tool: &str, counts_by_pattern: &BTreeMap<String, usize>) {
     if let Some(path) = stats::file_path() {
         stats::record(&path, tool, counts_by_pattern);
     }
