@@ -1,5 +1,5 @@
 //! `redacted init`: learn secrets from a .env file into the global config, then
-//! install the hook.
+//! install hooks for the selected terminal agents.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
+use clap::ValueEnum;
+use inquire::validator::MinLengthValidator;
 use inquire::{Confirm, MultiSelect, Select};
 
 use crate::cli::Format;
@@ -20,7 +22,7 @@ use redacted_core::scrub::{derive_shape, learn, learned_value_hint, percent_deco
 
 /// Prompting happens only here and in the steps below; every function they call
 /// is tested without a TTY.
-pub fn run(env_file: Option<PathBuf>, local: bool, format: Format) -> Result<(), String> {
+pub fn run(env_file: Option<PathBuf>, local: bool, format: Option<Format>) -> Result<(), String> {
     if !io::stdin().is_terminal() {
         return Err("init needs an interactive terminal".to_string());
     }
@@ -30,21 +32,70 @@ pub fn run(env_file: Option<PathBuf>, local: bool, format: Format) -> Result<(),
 fn prompt_and_install(
     env_file: Option<PathBuf>,
     local: bool,
-    format: Format,
+    format: Option<Format>,
 ) -> Result<(), String> {
     let home = config::home_dir().ok_or("cannot determine home directory".to_string())?;
     let cwd =
         std::env::current_dir().map_err(|e| format!("cannot determine working directory: {e}"))?;
+    let dir = if local { &cwd } else { &home };
+    let targets = match format {
+        Some(format) => vec![(format, hook_path(format, local, dir))],
+        None => pick_agents(local, dir)?,
+    };
     let env_file = match env_file {
         Some(path) => Some(path),
         None => pick_env_file(&cwd)?,
     };
     match env_file {
         Some(path) => learn_from_env(&path, &home)?,
-        None => println!("No .env file found; installing the hook only."),
+        None => println!("No .env file found. Installing the selected hooks."),
     }
-    let path = hook_path(format, local, if local { &cwd } else { &home });
-    install(format, local, &path, &home)
+    install(&targets, local, &home)
+}
+
+fn pick_agents(local: bool, dir: &Path) -> Result<Vec<(Format, PathBuf)>, String> {
+    let targets: Vec<_> = Format::value_variants()
+        .iter()
+        .map(|&format| (format, hook_path(format, local, dir)))
+        .collect();
+    let defaults = default_agents(&targets);
+    let labels = targets.iter().map(|(format, _)| format.label()).collect();
+    let picks = MultiSelect::new("Which terminal agents should Redacted protect?", labels)
+        .with_default(&defaults)
+        .with_validator(
+            MinLengthValidator::new(1).with_message("Select at least one terminal agent."),
+        )
+        .with_help_message("Space to toggle, Enter to continue")
+        .raw_prompt()
+        .map_err(|e| e.to_string())?;
+    Ok(picks
+        .into_iter()
+        .map(|pick| targets[pick.index].clone())
+        .collect())
+}
+
+/// Keep previous selections visible even if their hook needs updating.
+fn default_agents(targets: &[(Format, PathBuf)]) -> Vec<usize> {
+    let mut defaults: Vec<_> = targets
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (format, path))| {
+            let registered = if format.uses_plugin() {
+                plugin::is_registered(path, *format).unwrap_or(false)
+            } else {
+                settings::is_registered(path, *format)
+            };
+            registered.then_some(index)
+        })
+        .collect();
+    if defaults.is_empty()
+        && let Some(index) = targets
+            .iter()
+            .position(|(format, _)| *format == Format::Claude)
+    {
+        defaults.push(index);
+    }
+    defaults
 }
 
 /// The only `.env*` file in `cwd`, or the user's pick when there are several.
@@ -187,27 +238,41 @@ fn apply_rotated_key_choices(chosen: &mut [Chosen<'_>], picked: Vec<RotatedKeyCh
     }
 }
 
-/// Registers the hook globally or for this project, then warns when only the
+/// Registers the hooks globally or for this project, then warns when only the
 /// vendor tier would be active.
-fn install(format: Format, local: bool, path: &Path, home: &Path) -> Result<(), String> {
+fn install(targets: &[(Format, PathBuf)], local: bool, home: &Path) -> Result<(), String> {
     // Loaded before anything is written: a hook over a malformed config would withhold every output.
     // The global config alone (no cwd), so a re-run with no .env does not warn a user who has entries.
     let global_config = config::load(Some(home), None)?;
     let scope = if local { "local" } else { "global" };
     let bin = this_executable_path()?;
-    let binary = if format.uses_plugin() {
-        plugin::install(path, &bin, format)?;
-        format!("{bin} (REDACTED_BIN overrides it)")
-    } else {
-        settings::install_hook(path, &bin, format)?;
-        bin
-    };
-    println!("Installed redacted hook ({scope}) in {}", path.display());
-    println!("Binary: {binary}");
-    if config::is_vendor_only(&global_config) {
-        println!("\nNotice: {}", config::VENDOR_ONLY_NOTICE);
+    let mut errors = Vec::new();
+    for &(format, ref path) in targets {
+        let result = if format.uses_plugin() {
+            plugin::install(path, &bin, format)
+        } else {
+            settings::install_hook(path, &bin, format)
+        };
+        match result {
+            Ok(()) => println!(
+                "Installed {} hook ({scope}) in {}",
+                format.label(),
+                path.display()
+            ),
+            Err(error) => errors.push(format!("{}: {error}", format.label())),
+        }
     }
-    Ok(())
+    if errors.len() < targets.len() {
+        println!("Binary: {bin}");
+        if config::is_vendor_only(&global_config) {
+            println!("\nNotice: {}", config::VENDOR_ONLY_NOTICE);
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
 }
 
 /// `.env*` files in `dir`, minus example/sample/template ones, sorted.

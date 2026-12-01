@@ -207,15 +207,29 @@ pub fn registered_binaries(
     hook_entries(settings, name)
         .iter()
         .filter(|entry| matches!(entry["matcher"].as_str(), None | Some("" | "*" | ".*")))
-        .flat_map(|entry| {
-            if format == Format::Copilot {
-                std::slice::from_ref(entry)
-            } else {
-                entry["hooks"].as_array().map_or(&[][..], Vec::as_slice)
-            }
-        })
+        .flat_map(|entry| handlers(entry, format))
         .filter_map(|handler| hook_binary(handler, format, event))
         .collect()
+}
+
+pub fn is_registered(path: &Path, format: Format) -> bool {
+    let Some(settings) = read(path).ok().flatten() else {
+        return false;
+    };
+    integration::events(format).iter().any(|&(event, name)| {
+        hook_entries(&settings, name)
+            .iter()
+            .flat_map(|entry| handlers(entry, format))
+            .any(|handler| hook_binary(handler, format, event).is_some())
+    })
+}
+
+fn handlers(entry: &Value, format: Format) -> &[Value] {
+    if format == Format::Copilot {
+        std::slice::from_ref(entry)
+    } else {
+        entry["hooks"].as_array().map_or(&[], Vec::as_slice)
+    }
 }
 
 #[cfg(test)]

@@ -39,7 +39,7 @@ curl -sSL https://raw.githubusercontent.com/svn-arv/redacted/main/install.sh | s
 redacted init
 ```
 
-Claude Code is the default. Use `redacted init --format codex`, `gemini`, `copilot`, `amp`, or `opencode` to install another integration. [Hook coverage and setup](docs/REFERENCE.md#other-tools)
+Select the terminal agents you want to protect. To set up just one directly, pass its format, such as `redacted init --format codex`. [Hook coverage and setup](docs/REFERENCE.md#other-tools)
 
 Prefer Cargo? Run `cargo install redacted-cli`, then the appropriate init command. [Homebrew and pre-built binaries](https://github.com/svn-arv/redacted/blob/main/docs/REFERENCE.md#install) are also available.
 

@@ -429,7 +429,7 @@ fn install_stops_on_a_malformed_config_before_writing_settings_so_no_hook_withho
     fs::create_dir_all(config_path.parent().unwrap()).unwrap();
     fs::write(&config_path, "learned: [\n").unwrap();
     let settings = home.join(".claude/settings.json");
-    let error = install(Format::Claude, false, &settings, &home).unwrap_err();
+    let error = install(&[(Format::Claude, settings.clone())], false, &home).unwrap_err();
     assert!(
         error.starts_with(&format!("{}: ", config_path.display())),
         "{error}"
@@ -445,7 +445,7 @@ fn install_for_opencode_writes_the_plugin_in_either_scope_and_never_touches_clau
         (false, home.join(".config/opencode/plugins/redacted.ts")),
         (true, cwd.join(".opencode/plugins/redacted.ts")),
     ] {
-        install(Format::Opencode, local, &plugin, &home).unwrap();
+        install(&[(Format::Opencode, plugin.clone())], local, &home).unwrap();
         let written = fs::read_to_string(&plugin).unwrap();
         assert!(
             written.starts_with(plugin::OPENCODE_MARKER),
@@ -460,7 +460,7 @@ fn install_for_opencode_writes_the_plugin_in_either_scope_and_never_touches_clau
 fn install_for_opencode_pins_this_binary_so_a_writable_path_directory_cannot_swap_the_scrubber() {
     let dir = fresh_temp_dir("install-opencode-pinned");
     let path = dir.join(".config/opencode/plugins/redacted.ts");
-    install(Format::Opencode, false, &path, &dir).unwrap();
+    install(&[(Format::Opencode, path.clone())], false, &dir).unwrap();
     let written = fs::read_to_string(path).unwrap();
     let pinned = serde_json::Value::from(this_executable_path().unwrap()).to_string();
     assert!(
@@ -468,6 +468,48 @@ fn install_for_opencode_pins_this_binary_so_a_writable_path_directory_cannot_swa
         "REDACTED_BIN still overrides the pinned path:\n{written}"
     );
     assert!(!written.contains(r#"|| "redacted""#), "{written}");
+}
+
+#[test]
+fn agent_picker_defaults_to_claude_until_it_finds_redacted_registrations() {
+    let dir = fresh_temp_dir("agent-picker-defaults");
+    let targets = [
+        (Format::Claude, dir.join("claude.json")),
+        (Format::Codex, dir.join("codex.json")),
+        (Format::Opencode, dir.join("opencode.ts")),
+        (Format::Amp, dir.join("amp.ts")),
+    ];
+    fs::write(
+        &targets[0].1,
+        r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"other-check"}]}]}}"#,
+    )
+    .unwrap();
+    fs::write(&targets[3].1, "// user plugin").unwrap();
+    assert_eq!(default_agents(&targets), [0]);
+
+    // Stale binaries and older plugins should remain selected so init upgrades them.
+    settings::install_hook(&targets[1].1, "/old/bin/redacted", Format::Codex).unwrap();
+    fs::write(&targets[2].1, plugin::OPENCODE_MARKER).unwrap();
+    assert_eq!(default_agents(&targets), [1, 2]);
+}
+
+#[test]
+fn multi_agent_install_attempts_each_selection_and_reports_conflicts() {
+    let dir = fresh_temp_dir("install-multiple-agents");
+    let opencode = dir.join("opencode.ts");
+    let codex = dir.join("codex.json");
+    let amp = dir.join("amp.ts");
+    fs::write(&opencode, "// user plugin").unwrap();
+    let targets = [
+        (Format::Opencode, opencode.clone()),
+        (Format::Codex, codex.clone()),
+        (Format::Amp, amp.clone()),
+    ];
+    let error = install(&targets, true, &dir).unwrap_err();
+    assert!(error.contains("OpenCode 1.x"), "{error}");
+    assert_eq!(fs::read_to_string(&opencode).unwrap(), "// user plugin");
+    assert!(settings::is_registered(&codex, Format::Codex));
+    assert!(plugin::is_registered(&amp, Format::Amp).unwrap());
 }
 
 #[test]

@@ -43,7 +43,7 @@ enum CliCommand {
     },
     /// Show how often each pattern has redacted secrets
     Stats,
-    /// Learn secrets from a .env file and install the hook
+    /// Learn secrets from a .env file and install hooks for your terminal agents
     Init {
         /// Env file to learn from (skips the .env* search in this directory)
         #[arg(long = "env", value_name = "ENV")]
@@ -51,9 +51,9 @@ enum CliCommand {
         /// Install for this project only
         #[arg(long)]
         local: bool,
-        /// The tool to install the hook for
-        #[arg(long, value_enum, default_value_t = Format::Claude)]
-        format: Format,
+        /// Install for one terminal agent and skip the agent picker
+        #[arg(long, value_enum)]
+        format: Option<Format>,
     },
     /// Print the global config, or open it in the editor with --edit
     Config {
@@ -118,6 +118,17 @@ impl Format {
             Self::Gemini => "gemini",
             Self::Copilot => "copilot",
             Self::Amp => "amp",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Opencode => "OpenCode 1.x",
+            Self::Codex => "Codex CLI",
+            Self::Gemini => "Gemini CLI",
+            Self::Copilot => "GitHub Copilot CLI",
+            Self::Amp => "Amp",
         }
     }
 }
