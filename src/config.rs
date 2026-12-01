@@ -31,9 +31,14 @@ fn read_yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, C
         .map_err(|e| config_error(e.to_string()))
 }
 
-/// $HOME, or None when it is unset or empty, so no path is built under the cwd.
+/// An empty home does not produce a path under the working directory.
 pub fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
+        .or_else(|| {
+            cfg!(windows)
+                .then(|| std::env::var_os("USERPROFILE"))
+                .flatten()
+        })
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
 }

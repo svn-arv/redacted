@@ -105,18 +105,16 @@ fn input_that_is_not_a_payload_with_output_gets_the_bare_withheld_notice_so_noth
 }
 
 #[test]
-fn a_config_that_does_not_parse_withholds_every_string_but_keeps_the_shape_the_plugin_swaps_in() {
-    let payload =
-        r#"{"tool":"read","output":{"title":"t","output":"clean","metadata":{"lines":3}}}"#;
+fn a_config_that_does_not_parse_withholds_values_and_keys() {
+    let (key, _) = aws_key_and_marker();
+    let payload = serde_json::json!({"tool": "read", "output": {key.clone(): key}});
     let error = ConfigError {
         path: "/home/u/.config/redacted/config.yaml".into(),
         message: "bad".into(),
     };
-    let (out, counts) = respond(payload.as_bytes(), Err(error));
+    let (out, counts) = respond(payload.to_string().as_bytes(), Err(error));
     let printed: Value = serde_json::from_slice(&out).unwrap();
-    let expected =
-        serde_json::json!({"title": WITHHELD, "output": WITHHELD, "metadata": {"lines": 3}});
-    assert_eq!(printed, expected);
+    assert_eq!(printed, WITHHELD);
     assert!(counts.is_empty());
 }
 
@@ -127,26 +125,28 @@ fn a_user_pattern_that_does_not_compile_withholds_instead_of_scrubbing_on_fewer_
     let payload = r#"{"tool":"bash","output":{"output":"clean"}}"#;
     let (out, _) = respond(payload.as_bytes(), Ok((Config::default(), engine_config)));
     let printed: Value = serde_json::from_slice(&out).unwrap();
-    assert_eq!(printed, serde_json::json!({"output": WITHHELD}));
+    assert_eq!(printed, WITHHELD);
 }
 
 #[test]
 fn only_a_file_whose_first_line_is_the_marker_counts_as_ours_so_uninstall_never_deletes_a_user_plugin()
  {
+    use std::fs;
+
+    use crate::cli::Format;
+    use crate::plugin;
+
     let dir = std::env::temp_dir().join(format!("redacted-opencode-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let ours = dir.join("ours.ts");
     let theirs = dir.join("theirs.ts");
-    fs::write(&ours, PLUGIN_SOURCE).unwrap();
+    fs::write(&ours, plugin::OPENCODE_SOURCE).unwrap();
     fs::write(&theirs, "export const Mine = async () => ({})\n").unwrap();
 
-    assert!(PLUGIN_SOURCE.starts_with(PLUGIN_MARKER));
-    assert!(is_our_plugin(&ours));
-    assert!(!is_our_plugin(&theirs));
-    assert!(!is_our_plugin(&dir.join("missing.ts")));
-
-    assert_eq!(remove_plugin(&theirs), Ok(false));
+    assert!(plugin::OPENCODE_SOURCE.starts_with(plugin::OPENCODE_MARKER));
+    assert!(plugin::install(&theirs, "/bin/redacted", Format::Opencode).is_err());
+    assert_eq!(plugin::remove(&theirs, Format::Opencode), Ok(false));
     assert!(theirs.exists());
-    assert_eq!(remove_plugin(&ours), Ok(true));
+    assert_eq!(plugin::remove(&ours, Format::Opencode), Ok(true));
     assert!(!ours.exists());
 }

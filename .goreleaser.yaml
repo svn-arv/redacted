@@ -44,7 +44,7 @@ brews:
       name: homebrew-tap
       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
     homepage: "https://redacted.my.id/"
-    description: "Keep secrets out of AI context. Local tool-output redaction for Claude Code and OpenCode."
+    description: "Local secret protection for prompts, tool calls, and tool results in AI coding assistants."
     license: "MIT"
     install: |
       bin.install "redacted"

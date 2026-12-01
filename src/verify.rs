@@ -1,14 +1,10 @@
 //! `redacted verify`: install and config health checks, one line each.
 
-use std::fs;
-use std::io;
 use std::path::Path;
-
-use serde_json::Value;
 
 use crate::cli::Format;
 use crate::config::{self, Config, EngineConfig};
-use crate::{opencode, settings};
+use crate::{init, integration, plugin, settings};
 use redacted_core::scrub::Scrubber;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -101,80 +97,41 @@ fn check_binary() -> Check {
     }
 }
 
-/// Where `format` registers the hook; its own function to keep `run` under the line limit.
+/// Check both scopes using the same paths that init and uninstall use.
 fn check_registration(format: Format, home_dir: Option<&Path>, cwd: Option<&Path>) -> Vec<Check> {
-    match format {
-        Format::Claude => {
-            let mut checks = check_hooks(home_dir, cwd);
-            checks.push(check_monitor_hook(home_dir, cwd));
-            checks
+    let (global_label, local_label, registered) = if format.uses_plugin() {
+        ("global plugin", "local plugin", "plugin registered")
+    } else {
+        ("global hook", "local hook", "hook registered")
+    };
+    let init_command = if format == Format::Claude {
+        "redacted init".to_owned()
+    } else {
+        format!("redacted init --format {}", format.name())
+    };
+    let check = |dir: Option<&Path>, local, label| {
+        let result = dir
+            .map(|dir| init::hook_path(format, local, dir))
+            .ok_or_else(|| "cannot determine config directory".to_owned())
+            .and_then(|path| check_installation(&path, format).map(|()| path));
+        match result {
+            Ok(path) => Check::new(label, CheckStatus::Pass, path.display().to_string()),
+            Err(e) => Check::new(
+                label,
+                CheckStatus::Fail,
+                format!("{e}; run: {init_command}"),
+            ),
         }
-        Format::Opencode => check_opencode_plugins(home_dir, cwd),
-    }
-}
-
-fn check_hooks(home_dir: Option<&Path>, cwd: Option<&Path>) -> Vec<Check> {
-    let global = match home_dir {
-        Some(home) => check_settings_file(&home.join(".claude/settings.json"), "global hook"),
-        None => Check::new(
-            "global hook",
-            CheckStatus::Fail,
-            "cannot determine home directory",
-        ),
     };
-    let local = match cwd {
-        Some(dir) => check_settings_file(&dir.join(".claude/settings.local.json"), "local hook"),
-        None => Check::new(
-            "local hook",
+    one_scope_is_enough(
+        check(home_dir, false, global_label),
+        check(cwd, true, local_label),
+        Check::new(
+            registered,
             CheckStatus::Fail,
-            "cannot determine working directory",
+            format!("run: {init_command}"),
         ),
-    };
-    let missing = Check::new(
-        "hook registered",
-        CheckStatus::Fail,
-        "not found in either settings file, run: redacted init",
-    );
-    one_scope_is_enough(global, local, missing)
-}
-
-/// OpenCode loads every file in either plugin folder, so one of ours is enough.
-fn check_opencode_plugins(home_dir: Option<&Path>, cwd: Option<&Path>) -> Vec<Check> {
-    let global = match home_dir {
-        Some(home) => check_plugin_file(&opencode::global_plugin_path(home), "global plugin"),
-        None => Check::new(
-            "global plugin",
-            CheckStatus::Fail,
-            "cannot determine home directory",
-        ),
-    };
-    let local = match cwd {
-        Some(dir) => check_plugin_file(&opencode::local_plugin_path(dir), "local plugin"),
-        None => Check::new(
-            "local plugin",
-            CheckStatus::Fail,
-            "cannot determine working directory",
-        ),
-    };
-    let missing = Check::new(
-        "plugin registered",
-        CheckStatus::Fail,
-        "not found in either plugin folder, run: redacted init --format opencode",
-    );
-    one_scope_is_enough(global, local, missing)
-}
-
-fn check_plugin_file(path: &Path, label: &'static str) -> Check {
-    let shown = path.display();
-    if !path.exists() {
-        return Check::new(label, CheckStatus::Fail, format!("file not found: {shown}"));
-    }
-    if !opencode::is_our_plugin(path) {
-        let detail =
-            format!("{shown} is not the redacted plugin, run: redacted init --format opencode");
-        return Check::new(label, CheckStatus::Fail, detail);
-    }
-    Check::new(label, CheckStatus::Pass, shown.to_string())
+    )
 }
 
 /// One registration is enough; the missing other is a skip, not a failure.
@@ -194,64 +151,37 @@ fn one_scope_is_enough(mut global: Check, mut local: Check, missing: Check) -> V
     out
 }
 
-/// Monitor events skip PostToolUse, so an install from before the PreToolUse
-/// hook leaks them until `redacted init` runs again.
-fn check_monitor_hook(home_dir: Option<&Path>, cwd: Option<&Path>) -> Check {
-    let files = [
-        home_dir.map(|home| home.join(".claude/settings.json")),
-        cwd.map(|dir| dir.join(".claude/settings.local.json")),
-    ];
-    let is_registered = files.iter().flatten().any(|path| {
-        matches!(settings::read(path), Ok(Some(found))
-            if settings::find_redacted_entry(&found, "PreToolUse").is_some())
-    });
-    if is_registered {
-        Check::new(
-            "monitor hook",
-            CheckStatus::Pass,
-            "PreToolUse Monitor entry found",
-        )
+fn check_installation(path: &Path, format: Format) -> Result<(), String> {
+    if format.uses_plugin() {
+        plugin::verify(path, format)
     } else {
-        Check::new(
-            "monitor hook",
-            CheckStatus::Fail,
-            "no PreToolUse Monitor entry in either settings file, run: redacted init",
-        )
+        check_settings_file(path, format)
     }
 }
 
-fn check_settings_file(path: &Path, label: &'static str) -> Check {
+fn check_settings_file(path: &Path, format: Format) -> Result<(), String> {
     let shown = path.display();
-    let fail = |detail: String| Check::new(label, CheckStatus::Fail, detail);
-    let data = match fs::read(path) {
-        Ok(data) => data,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return fail(format!("file not found: {shown}"));
-        }
-        Err(e) => return fail(format!("cannot read {shown}: {e}")),
-    };
-    let settings: Value = match serde_json::from_slice(&data) {
-        Ok(settings) => settings,
-        Err(e) => return fail(format!("{shown} contains invalid JSON: {e}")),
-    };
-    if settings::hook_entries(&settings, "PostToolUse").is_empty() {
-        return fail(format!(
-            "no PostToolUse hooks in {shown}, run: redacted init"
-        ));
+    let settings = settings::read(path)?.ok_or_else(|| format!("file not found: {shown}"))?;
+    if format == Format::Copilot && settings["version"].as_u64() != Some(1) {
+        return Err(format!("unsupported hook version in {shown}"));
     }
-    let Some(entry) = settings::find_redacted_entry(&settings, "PostToolUse") else {
-        return fail("PostToolUse exists but has no redacted entry, run: redacted init".into());
-    };
-    // The entry exists; make sure the binary it points to still does.
-    for command in settings::redacted_commands(entry) {
-        let bin = command.trim_end_matches(" scrub");
-        if fs::metadata(bin).is_err() {
-            return fail(format!(
-                "hook command references {bin} but that binary doesn't exist, reinstall or run: redacted init"
-            ));
+    if settings["disableAllHooks"].as_bool() == Some(true)
+        || (format == Format::Gemini && settings["hooksConfig"]["enabled"].as_bool() == Some(false))
+    {
+        return Err(format!("hooks disabled in {shown}"));
+    }
+    for &(event, name) in integration::events(format) {
+        let binaries = settings::registered_binaries(&settings, format, event, name);
+        if binaries.is_empty() {
+            return Err(format!("no redacted {name} hook in {shown}"));
+        }
+        for bin in binaries {
+            if !bin.is_file() {
+                return Err(format!("hook references missing binary {}", bin.display()));
+            }
         }
     }
-    Check::new(label, CheckStatus::Pass, shown.to_string())
+    Ok(())
 }
 
 fn check_config_files(

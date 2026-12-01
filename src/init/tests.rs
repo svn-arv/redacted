@@ -448,7 +448,7 @@ fn install_for_opencode_writes_the_plugin_in_either_scope_and_never_touches_clau
     ] {
         let written = fs::read_to_string(&plugin).unwrap();
         assert!(
-            written.starts_with(opencode::PLUGIN_MARKER),
+            written.starts_with(plugin::OPENCODE_MARKER),
             "{}",
             plugin.display()
         );
@@ -468,4 +468,38 @@ fn install_for_opencode_pins_this_binary_so_a_writable_path_directory_cannot_swa
         "REDACTED_BIN still overrides the pinned path:\n{written}"
     );
     assert!(!written.contains(r#"|| "redacted""#), "{written}");
+}
+
+#[test]
+fn project_hooks_use_the_repository_root_even_when_init_runs_in_a_subdirectory() {
+    let dir = fresh_temp_dir("local-hook-root");
+    let project = dir.join("project");
+    let subdirectory = project.join("src");
+    fs::create_dir_all(&subdirectory).unwrap();
+    fs::create_dir_all(project.join(".git")).unwrap();
+    fs::write(project.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    assert_eq!(
+        hook_path(Format::Copilot, true, &subdirectory),
+        project.join(".github/hooks/redacted.json"),
+    );
+    assert_eq!(
+        hook_path(Format::Gemini, true, &subdirectory),
+        project.join(".gemini/settings.json"),
+    );
+    assert_eq!(
+        hook_path(Format::Amp, true, &subdirectory),
+        project.join(".amp/plugins/redacted.ts"),
+    );
+}
+
+#[test]
+fn an_empty_git_directory_is_not_treated_as_a_project_root() {
+    let dir = fresh_temp_dir("empty-git-root");
+    fs::create_dir(dir.join(".git")).unwrap();
+    let project = dir.join("project");
+    fs::create_dir(&project).unwrap();
+    assert_eq!(
+        hook_path(Format::Gemini, true, &project),
+        project.join(".gemini/settings.json"),
+    );
 }

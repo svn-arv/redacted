@@ -26,6 +26,11 @@ fn run_redacted(dir: &Path, args: &[&str], stdin: &str) -> Output {
         .args(args)
         .current_dir(dir.join("proj"))
         .env("HOME", dir.join("home"))
+        .env_remove("CODEX_HOME")
+        .env_remove("COPILOT_HOME")
+        .env_remove("GEMINI_CLI_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("REDACTED_BIN")
         .env("REDACTED_STATS_FILE", dir.join("stats.jsonl"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -225,7 +230,7 @@ fn verify_reports_checks_and_fails_without_a_hook() {
     let out = stdout(&output);
     assert!(!output.status.success());
     let no_hooks = format!(
-        "[FAIL] global hook - no PostToolUse hooks in {}, run: redacted init",
+        "[FAIL] global hook - no redacted UserPromptSubmit hook in {}; run: redacted init",
         settings.display()
     );
     for line in [
@@ -237,8 +242,7 @@ fn verify_reports_checks_and_fails_without_a_hook() {
         "[PASS] test scrub - caught 1 secret(s) in test input",
         "[PASS] learned secrets - config version 1, 0 learned, heuristic disabled",
         "[WARN] protection - vendor signatures only, no learned secrets, heuristic off; run `redacted init --env PATH` to learn yours",
-        "[FAIL] monitor hook - no PreToolUse Monitor entry in either settings file, run: redacted init",
-        "5 passed, 4 failed",
+        "5 passed, 3 failed",
     ] {
         assert!(out.contains(line), "missing {line:?} in:\n{out}");
     }
@@ -250,7 +254,7 @@ fn verify_summary_says_check_s_failed_in_plain_words() {
     let output = run_redacted(&dir, &["verify"], "");
     let err = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1));
-    assert!(err.contains("4 check(s) failed"), "{err}");
+    assert!(err.contains("3 check(s) failed"), "{err}");
 }
 
 #[test]
@@ -322,7 +326,7 @@ fn install_test_claude_hooks(dir: &Path) {
     fs::write(
         dir.join("home/.claude/settings.json"),
         format!(
-            r#"{{"hooks":{{"PostToolUse":[{{"matcher":"","hooks":[{{"type":"command","command":"{bin} scrub"}}]}}],"PreToolUse":[{{"matcher":"Monitor","hooks":[{{"type":"command","command":"{bin} scrub"}}]}}]}}}}"#
+            r#"{{"hooks":{{"PostToolUse":[{{"matcher":"","hooks":[{{"type":"command","command":"{bin} scrub"}}]}}],"PreToolUse":[{{"hooks":[{{"type":"command","command":"{bin} scrub --format claude --event before-tool"}}]}}],"UserPromptSubmit":[{{"hooks":[{{"type":"command","command":"{bin} scrub --format claude --event prompt"}}]}}]}}}}"#
         ),
     )
     .unwrap();
@@ -339,7 +343,6 @@ fn verify_passes_with_a_registered_hook() {
         out.contains("[PASS] global hook") && out.contains("[SKIP] local hook"),
         "{out}"
     );
-    assert!(out.contains("[PASS] monitor hook"), "{out}");
 }
 
 #[test]
@@ -355,9 +358,8 @@ fn verify_fails_a_post_tool_use_only_install_so_a_1_1_user_reruns_init_for_monit
     let output = run_redacted(&dir, &["verify"], "");
     let out = stdout(&output);
     assert_eq!(output.status.code(), Some(1), "{out}");
-    assert!(out.contains("[PASS] global hook"), "{out}");
     assert!(
-        out.contains("[FAIL] monitor hook - no PreToolUse Monitor entry in either settings file, run: redacted init"),
+        out.contains("[FAIL] global hook") && out.contains("no redacted UserPromptSubmit hook"),
         "{out}"
     );
 }
@@ -369,10 +371,11 @@ fn a_monitor_pre_tool_use_payload_gets_a_command_whose_output_comes_back_scrubbe
     let project = dir.join("bob's proj");
     fs::create_dir_all(&project).unwrap();
     let key = fake_aws_access_key();
+    fs::write(project.join("sample.txt"), format!("k {key}\n")).unwrap();
     // A trailing comment or a heredoc terminator must not swallow the closing `)`.
     for command in [
-        format!("echo k {key} >&2 # note"),
-        format!("cat <<EOF\nk {key}\nEOF"),
+        "cat sample.txt >&2 # note",
+        "cat <<EOF\n$(cat sample.txt)\nEOF",
     ] {
         let payload = serde_json::json!({
             "hook_event_name": "PreToolUse",
@@ -391,6 +394,7 @@ fn a_monitor_pre_tool_use_payload_gets_a_command_whose_output_comes_back_scrubbe
         let monitored = Command::new("sh")
             .arg("-c")
             .arg(decision["updatedInput"]["command"].as_str().unwrap())
+            .current_dir(&project)
             .env("HOME", dir.join("home"))
             .output()
             .unwrap();
@@ -966,10 +970,14 @@ fn uninstall_for_opencode_removes_our_plugin_files_and_leaves_claude_settings_an
 fn verify_for_opencode_passes_on_our_plugin_file_without_asking_for_claude_hooks() {
     let dir = sandbox("verify-opencode");
     let plugin = dir.join("home/.config/opencode/plugins/redacted.ts");
-    write_file(
-        &plugin,
-        "// redacted: OpenCode plugin that scrubs secrets\n",
+    let shipped = include_str!("../plugins/opencode/redacted.ts").replace(
+        r#"process.env.REDACTED_BIN || "redacted""#,
+        &format!(
+            "process.env.REDACTED_BIN || {}",
+            serde_json::Value::from(env!("CARGO_BIN_EXE_redacted"))
+        ),
     );
+    write_file(&plugin, &shipped);
     let output = run_redacted(&dir, &["verify", "--format", "opencode"], "");
     let out = stdout(&output);
     assert!(output.status.success(), "{out}");
@@ -1019,4 +1027,157 @@ fn a_monitor_command_that_closes_the_wrapper_early_still_cannot_print_a_secret_u
     let seen = String::from_utf8_lossy(&monitored.stdout).into_owned()
         + &String::from_utf8_lossy(&monitored.stderr);
     assert!(!seen.contains(&fake_aws_access_key()), "{seen}");
+}
+
+#[test]
+fn prompt_hooks_block_secret_text_without_echoing_it() {
+    use serde_json::json;
+
+    let dir = sandbox("prompt-guards");
+    let key = fake_aws_access_key();
+    for (format, field, blocked) in [
+        ("claude", "decision", "block"),
+        ("codex", "decision", "block"),
+        ("gemini", "decision", "deny"),
+        (
+            "opencode",
+            "reason",
+            "[redacted] Prompt blocked because it contains a secret. Remove the secret and submit again.",
+        ),
+    ] {
+        let args = ["scrub", "--format", format, "--event", "prompt"];
+        let clean = run_redacted(&dir, &args, r#"{"prompt":"hello"}"#);
+        assert!(clean.status.success());
+        assert!(clean.stdout.is_empty() || stdout(&clean).trim() == "{}");
+        let payload = json!({"prompt": format!("test prompt {key}")});
+        let output = run_redacted(&dir, &args, &payload.to_string());
+        let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(output.status.success());
+        assert_eq!(reply[field], blocked);
+        assert!(!stdout(&output).contains(&key));
+    }
+}
+
+#[test]
+fn pre_tool_hooks_deny_nested_arguments_and_bad_payloads() {
+    use serde_json::json;
+
+    let dir = sandbox("tool-guards");
+    let key = fake_aws_access_key();
+    for (format, decision_path) in [
+        ("claude", "/hookSpecificOutput/permissionDecision"),
+        ("codex", "/hookSpecificOutput/permissionDecision"),
+        ("gemini", "/decision"),
+        ("copilot", "/permissionDecision"),
+        ("opencode", "/reason"),
+        ("amp", "/reason"),
+    ] {
+        let args = ["scrub", "--format", format, "--event", "before-tool"];
+        let input = json!({"nested": [{"header": format!("use {key}")}]});
+        let payload = if format == "copilot" {
+            json!({"toolName": "bash", "toolArgs": input.to_string()})
+        } else {
+            json!({"tool_name": "Read", "tool_input": input})
+        };
+        for input in [payload.to_string(), format!("invalid JSON {key}")] {
+            let output = run_redacted(&dir, &args, &input);
+            let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let decision = reply
+                .pointer(decision_path)
+                .and_then(serde_json::Value::as_str)
+                .unwrap();
+            assert!(
+                decision == "deny"
+                    || (decision_path == "/reason" && decision.starts_with("[redacted]"))
+            );
+            assert!(output.status.success());
+            assert!(!stdout(&output).contains(&key) && output.stderr.is_empty());
+        }
+    }
+}
+
+#[test]
+fn output_adapters_replace_only_when_needed_and_use_project_patterns() {
+    use serde_json::json;
+
+    let dir = sandbox("post-adapters");
+    write_file(
+        &dir.join("proj/.redacted.engine.yml"),
+        "patterns: [{name: project, regex: 'canary-[0-9]+'}]\n",
+    );
+    let cwd = dir.join("proj");
+    for (format, payload, field) in [
+        (
+            "codex",
+            json!({"cwd": cwd, "tool_name": "Bash", "tool_response": {"output":"keep canary-424242"}}),
+            "/reason",
+        ),
+        (
+            "gemini",
+            json!({"cwd": cwd, "tool_name": "run_shell_command", "tool_response": {"llmContent":"keep canary-424242","returnDisplay":"ignored"}}),
+            "/reason",
+        ),
+        (
+            "copilot",
+            json!({"cwd": cwd, "toolName": "bash", "toolResult": {"resultType":"success", "textResultForLlm":"keep canary-424242"}}),
+            "/modifiedResult/textResultForLlm",
+        ),
+        (
+            "amp",
+            json!({"cwd": cwd, "tool_name": "shell_command", "tool_response": {"error":"keep canary-424242"}}),
+            "/result/error",
+        ),
+    ] {
+        assert_post_result_scrubbed(&dir, format, &payload, field);
+    }
+}
+
+fn assert_post_result_scrubbed(dir: &Path, format: &str, payload: &serde_json::Value, field: &str) {
+    let args = ["scrub", "--format", format, "--event", "after-tool"];
+    let output = run_redacted(dir, &args, &payload.to_string());
+    let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let replaced = reply
+        .pointer(field)
+        .and_then(serde_json::Value::as_str)
+        .unwrap();
+    assert!(
+        replaced.contains("keep [REDACTED:project"),
+        "{format}: {replaced}"
+    );
+    assert!(!stdout(&output).contains("canary-424242"));
+    let clean = payload.to_string().replace("canary-424242", "clean");
+    let output = run_redacted(dir, &args, &clean);
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty() || stdout(&output).trim() == "{}");
+}
+
+#[test]
+fn a_broken_engine_config_blocks_inputs_and_withholds_tool_results() {
+    use serde_json::json;
+
+    let dir = sandbox("bad-engine-guard");
+    write_file(
+        &dir.join("proj/.redacted.engine.yml"),
+        "patterns: [{name: bad, regex: '('}]\n",
+    );
+    let cwd = dir.join("proj");
+    for (event, payload) in [
+        ("prompt", json!({"cwd": cwd, "prompt": "plain text"})),
+        (
+            "before-tool",
+            json!({"cwd": cwd, "tool_name": "Bash", "tool_input": {"command": "plain text"}}),
+        ),
+        (
+            "after-tool",
+            json!({"cwd": cwd, "tool_name": "Bash", "tool_response": "plain text"}),
+        ),
+    ] {
+        let output = run_redacted(
+            &dir,
+            &["scrub", "--format", "codex", "--event", event],
+            &payload.to_string(),
+        );
+        assert!(output.status.success() && output.stderr.is_empty());
+        assert!(!output.stdout.is_empty() && !stdout(&output).contains("plain text"));
+    }
 }

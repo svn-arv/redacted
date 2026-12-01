@@ -1,6 +1,6 @@
 # Architecture
 
-`redacted` reads tool output on stdin, removes secrets and writes the result on stdout. The CLI handles commands, configuration I/O, hooks, streaming, statistics, integrations, and distribution. Detection rules, shared configuration types, and secret learning are maintained in [`redacted-core`](https://github.com/rmaw22/redacted-core/blob/main/docs/ARCHITECTURE.md). The CLI compiles a pinned source snapshot as its own `redacted_core` library target; `CORE_REVISION` records the commit and `scripts/sync-core.sh` imports updates.
+`redacted` reads hook payloads or tool output on stdin and writes host-specific decisions or scrubbed text on stdout. The CLI handles commands, configuration I/O, hooks, streaming, statistics, integrations, and distribution. Detection rules, shared configuration types, and secret learning are maintained in [`redacted-core`](https://github.com/rmaw22/redacted-core/blob/main/docs/ARCHITECTURE.md). The CLI compiles a pinned source snapshot as its own `redacted_core` library target; `CORE_REVISION` records the commit and `scripts/sync-core.sh` imports updates.
 
 ## Data flow
 
@@ -34,11 +34,13 @@ stdin -> cli::run_scrub -> looks_like_hook_payload?
 | `src/main.rs` | Module list and `fn main() -> ExitCode`. |
 | `src/cli.rs` | clap commands, `scrub` (mode choice, stats, pre-v2 notice), `show_stats`, the one place an `Err` becomes exit 1. |
 | `src/config.rs` | Loads and merges global and project files using the shared configuration types. |
-| `src/settings.rs` | Claude Code `settings.json`: read, `install_hook`, `remove_hook`, find our entry. |
+| `src/settings.rs` | Registration, verification, and removal for the JSON hook integrations. |
+| `src/integration.rs` | Prompt and tool-input checks, result adapters for Codex, Gemini, Copilot, and Amp. |
+| `src/plugin.rs` | Installation and verification of the embedded OpenCode and Amp plugins. |
 | `src/init.rs` | `redacted init` (env file pick, `parse_dotenv`, `with_url_passwords`, rotated-key opt-in, `merge_learned_into_config`, hook install) and `uninstall`. |
 | `src/verify.rs` | `redacted verify`: one `Check` per line, exit 1 on any FAIL. |
 | `src/hook.rs` | PostToolUse protocol: payload parsing, block envelope, fail closed. |
-| `src/opencode.rs` | `redacted scrub --format opencode`: OpenCode's `tool.execute.after` contract, fail closed with the withheld shape; the plugin file `init --format opencode` writes. |
+| `src/opencode.rs` | OpenCode 1.x result adapter. The response preserves the tool result shape. |
 | `src/stream.rs` | `redacted scrub --stream`: line-by-line scrub with PEM block buffering, fail closed per line. |
 | `src/pre_hook.rs` | PreToolUse protocol: rewrites a Monitor command to pipe through `scrub --stream`, denies `ws` monitors, fails closed with a deny. |
 | `src/stats.rs` | `stats.jsonl`: `record`, `aggregate`, `render`. |
@@ -49,7 +51,7 @@ Other paths:
 | Path | Contents |
 | --- | --- |
 | `tests/cli.rs` | End-to-end tests of the binary. |
-| `plugins/opencode/redacted.ts` | The OpenCode plugin, compiled into the binary with `include_str!`; `smoke.mjs` runs it under Bun. |
+| `plugins/opencode/`, `plugins/amp/` | Native plugin sources embedded in the binary and smoke tests that exercise them with the debug binary. |
 | `tests/golden.rs`, `tests/fixtures/` | Raw-mode output pinned to goldens. |
 | `scripts/migration-check.sh` | Fresh install, v1 upgrade and v2 config in a throwaway `HOME`. |
 
@@ -80,7 +82,7 @@ The development dependency pins an exact core version and a full Git
 revision. Cargo uses the version from crates.io when packaging the CLI.
 See [Releasing](../CONTRIBUTING.md#releasing) for the registry dependency.
 
-## Hook protocol
+## Claude Code PostToolUse
 
 `hook::scrub_payload` reads these payload fields:
 
@@ -108,23 +110,31 @@ A hit prints one line:
 - Fail closed: a parse error, a wrong field type, a scrubber that failed to build, or a panic (`catch_unwind` in `scrub_payload_or_withhold`) prints `withheld_output(stdin)`, an envelope whose `reason` and `updatedToolOutput` carry no tool output. `updatedToolOutput` mirrors `tool_response` with every string leaf withheld (object keys are kept); unparsable input or no `tool_response` gets the bare `WITHHELD` sentence.
 - `ignore_internal_tools` skips only a `tool_name` that is a string other than `"Bash"`. A missing or bad name is still scrubbed or fails closed.
 - Exit code: always 0 once stdin is read. Only a failed stdin read exits 1.
-- PreToolUse: `cli::run_scrub` sends a payload whose `hook_event_name` is `"PreToolUse"` to `pre_hook::respond` before any config loads. Only `tool_name` `"Monitor"` gets an answer; any other prints nothing. The rewrite (no `permissionDecision`, so Claude Code still asks as usual):
+- A clean PreToolUse payload for `Monitor` is passed to `pre_hook::respond`. The rewrite has no `permissionDecision`, so Claude Code continues its permission flow.
   ```json
   {"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{<tool_input with command = "bash -c '<command>' 2>&1 | '<exe>' scrub --stream --cwd '<cwd>'">}}}
   ```
-  A `ws` call, or one that cannot be rewritten (bad `tool_input`, no `command`, no `cwd`, no binary path), gets `"permissionDecision":"deny"` with a `permissionDecisionReason` that names fields only, never payload content. The command is one single-quoted word (`shell_quote`), never interpolated into shell syntax, and every Monitor command is wrapped.
+  A `ws` call, or one that cannot be rewritten (bad `tool_input`, no `command`, no `cwd`, no binary path), gets `"permissionDecision":"deny"` with a `permissionDecisionReason` that names fields only, never payload content. The command is passed as one single-quoted word to `bash -c`.
 - Pre-v2 notice: when the global config exists with no `version`, the first hit in each `session_id` gets `[redacted] config is v1: run `redacted init` to learn your secrets.` above its `reason` (`hook::prepend_reason`). Seen sessions are stored in `notified.txt` next to the stats file.
 
 ## OpenCode format
 
-`--format <claude|opencode>` on `scrub`, `init`, `uninstall` and `verify` picks the tool; `claude` is the default.
+The installed TypeScript plugin checks prompts and tool input through `integration::run`. Its result hook uses the OpenCode-specific `opencode::respond` contract below.
 
-- stdin: `{"tool", "sessionID", "callID", "args", "output"}` from the plugin. `--cwd` loads the project config, as `scrub --stream` does.
+- stdin: `{"tool", "output"}` from the plugin. `--cwd` loads the project config, as `scrub --stream` does.
 - stdout: `output` as JSON, hit or not, with every string leaf and key scrubbed by `hook::scrub_json`. Exit 0.
 - `ignore_internal_tools` passes every tool but `bash` through unchanged.
-- Fail closed: a bad payload, a config or scrubber error, or a panic prints `output` with every string withheld (`hook::withhold_strings`), or the bare `WITHHELD` string without a usable `output`.
+- A bad payload, a config or scrubber error, or a panic returns a fixed JSON string. The native result hook treats that response as a failed tool call.
 - Stats record `tool`. No pre-v2 notice: OpenCode has no field for it.
 - The plugin throws on a non-zero exit or unparsable stdout, which fails the tool call.
+
+## Lifecycle adapters
+
+Registered hook commands specify `--format` and `--event`. The event describes what to do even when stdin fails to parse. The old Claude command still accepts its earlier payloads and raw text.
+
+- Prompt and pre-tool hooks check the prompt or the tool arguments, including string leaves and keys in JSON arguments. On a match they use the host's blocking response with a fixed reason. Invalid input or a config failure also blocks the event.
+- Result adapters retain clean output and replace results on a match using the corresponding host response field. Amp forwards only the scrubbed output and error fields to its plugin. If inspection fails, the adapter returns a fixed withheld message.
+- The same engine and config apply to every format. Native plugins provide their project directory. Command hooks read it from the payload's `cwd`.
 
 ## Stats file
 

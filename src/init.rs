@@ -12,11 +12,10 @@ use std::path::{Path, PathBuf};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use inquire::{Confirm, MultiSelect, Select};
-use serde_json::Value;
 
 use crate::cli::Format;
 use crate::config::{self, LearnedSecret};
-use crate::{opencode, settings};
+use crate::{plugin, settings};
 use redacted_core::scrub::{derive_shape, learn, learned_value_hint, percent_decode, shape_prefix};
 
 /// Prompting happens only here and in the steps below; every function they call
@@ -196,24 +195,12 @@ fn install(format: Format, local: bool, cwd: &Path, home: &Path) -> Result<(), S
     let scope = if local { "local" } else { "global" };
     let hook_path = hook_path(format, local, if local { cwd } else { home });
     let bin = this_executable_path()?;
-    let binary = match format {
-        Format::Claude => {
-            settings::install_hook(&hook_path, &bin)?;
-            format!("{bin} scrub")
-        }
-        // The shipped file falls back to `redacted` on PATH for a hand copy; init pins
-        // this binary instead. A JSON string is also a valid TypeScript string literal.
-        Format::Opencode => {
-            let pinned = format!("process.env.REDACTED_BIN || {}", Value::from(bin.as_str()));
-            let source = opencode::PLUGIN_SOURCE.replace(opencode::PLUGIN_BIN_DEFAULT, &pinned);
-            if let Some(dir) = hook_path.parent() {
-                fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-            }
-            // A rerun overwrites the file, so an upgrade picks up the plugin this binary ships.
-            fs::write(&hook_path, source)
-                .map_err(|e| format!("writing {}: {e}", hook_path.display()))?;
-            format!("{bin} (REDACTED_BIN overrides it)")
-        }
+    let binary = if format.uses_plugin() {
+        plugin::install(&hook_path, &bin, format)?;
+        format!("{bin} (REDACTED_BIN overrides it)")
+    } else {
+        settings::install_hook(&hook_path, &bin, format)?;
+        bin
     };
     println!(
         "Installed redacted hook ({scope}) in {}",
@@ -419,22 +406,50 @@ fn write_config(path: &Path, contents: &str) -> io::Result<()> {
 }
 
 /// Where `format`'s hook lives under `dir`: the home directory, or the project with `local`.
-fn hook_path(format: Format, local: bool, dir: &Path) -> PathBuf {
+pub fn hook_path(format: Format, local: bool, dir: &Path) -> PathBuf {
+    let project_root = || {
+        dir.ancestors()
+            .find(|p| p.join(".git/HEAD").is_file() || p.join(".git").is_file())
+            .unwrap_or(dir)
+    };
+    let config_home = || env_path("XDG_CONFIG_HOME").unwrap_or_else(|| dir.join(".config"));
     match (format, local) {
         (Format::Claude, true) => dir.join(".claude/settings.local.json"),
         (Format::Claude, false) => dir.join(".claude/settings.json"),
-        (Format::Opencode, true) => opencode::local_plugin_path(dir),
-        (Format::Opencode, false) => opencode::global_plugin_path(dir),
+        (Format::Opencode, true) => dir.join(".opencode/plugins/redacted.ts"),
+        (Format::Opencode, false) => config_home().join("opencode/plugins/redacted.ts"),
+        (Format::Codex, true) => dir.join(".codex/hooks.json"),
+        (Format::Codex, false) => env_path("CODEX_HOME")
+            .unwrap_or_else(|| dir.join(".codex"))
+            .join("hooks.json"),
+        (Format::Gemini, true) => project_root().join(".gemini/settings.json"),
+        (Format::Gemini, false) => env_path("GEMINI_CLI_HOME")
+            .unwrap_or_else(|| dir.to_path_buf())
+            .join(".gemini/settings.json"),
+        (Format::Copilot, true) => project_root().join(".github/hooks/redacted.json"),
+        (Format::Copilot, false) => env_path("COPILOT_HOME")
+            .unwrap_or_else(|| dir.join(".copilot"))
+            .join("hooks/redacted.json"),
+        (Format::Amp, true) => project_root().join(".amp/plugins/redacted.ts"),
+        (Format::Amp, false) => config_home().join("amp/plugins/redacted.ts"),
     }
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
 }
 
 /// This executable, never a `redacted` found on PATH: a writable PATH directory
 /// could otherwise register its own binary as the hook.
 fn this_executable_path() -> Result<String, String> {
-    std::env::current_exe()
+    let path = std::env::current_exe()
         .and_then(std::path::absolute)
-        .map(|p| p.display().to_string())
-        .map_err(|e| format!("cannot determine redacted binary path: {e}"))
+        .map_err(|e| format!("cannot determine redacted binary path: {e}"))?;
+    path.into_os_string()
+        .into_string()
+        .map_err(|_| "the redacted binary path is not UTF-8".into())
 }
 
 /// `redacted uninstall`: removes the hook from both scopes (or the local one
@@ -451,14 +466,15 @@ pub fn uninstall(local: bool, format: Format) -> Result<(), String> {
         paths.push(hook_path(format, false, home));
     }
     paths.push(hook_path(format, true, &cwd));
-    let remove_hook = match format {
-        Format::Claude => settings::remove_hook,
-        Format::Opencode => opencode::remove_plugin,
+    let remove_hook = if format.uses_plugin() {
+        plugin::remove
+    } else {
+        settings::remove_hook
     };
     let mut removed = 0;
     let mut errors = Vec::new();
     for path in paths {
-        match remove_hook(&path) {
+        match remove_hook(&path, format) {
             Ok(true) => {
                 println!("Removed redacted hook from {}", path.display());
                 removed += 1;

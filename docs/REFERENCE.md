@@ -55,6 +55,7 @@ redacted init --env .env.production
 | *(none)* | Hook goes to `~/.claude/settings.json` (all projects). |
 | `--local` | Hook goes to `.claude/settings.local.json` (this project). Learned entries still go to the global config. |
 | `--env PATH` | Learn from this file and skip the `.env*` search. |
+| `--format FORMAT` | Install hooks or a plugin for the selected CLI. [Supported formats](#other-tools) |
 
 What `init` does, in order:
 
@@ -73,7 +74,7 @@ What `init` does, in order:
 6. Prints the merged `~/.config/redacted/config.yaml` and asks `Write it?` (default No).
    - No: exits 1 with `init: nothing written`. The hook is not installed.
    - Yes: writes the file with mode 0600, sets `version: 2`, merges `learned` entries by name and keeps every other key.
-7. Registers `<absolute path of this binary> scrub` as a PostToolUse hook and as a PreToolUse hook with matcher `Monitor` ([Background commands](#background-commands-monitor)). An existing `redacted scrub` entry is replaced. Other hooks and settings are kept.
+7. Registers the selected integration with the absolute path of the running binary. Claude Code gets `UserPromptSubmit`, `PreToolUse`, and `PostToolUse`. Existing redacted hooks are upgraded and other hook commands are kept.
 8. Prints a notice when only vendor signatures are active (no learned entries, heuristic off).
 
 Safe to run again.
@@ -239,7 +240,7 @@ ignore_internal_tools: false
 | `pii` | Toggles for the opt-in personal-data patterns above. Global file only. |
 | `whitelist` | Vendor or `engine.yml` pattern names to turn off. No effect on learned names or the heuristic (`secret_value`). |
 | `allow` | Skips a vendor or heuristic match whose text contains one of these names (case-insensitive). Only keyed matches contain the key, so value-only patterns and learned secrets ignore this list. |
-| `ignore_internal_tools` | Scrub Bash output only; every other tool passes through. |
+| `ignore_internal_tools` | Scrub results from shell tools only. Prompt and tool-input checks still run. |
 | `override` | Project file only, see above. |
 
 ### engine.yml
@@ -263,14 +264,14 @@ allow_values: # a match whose value fits one of these is kept
 redacted verify
 ```
 
-Prints one line per check and exits 1 when any check fails.
+Prints one line per check and exits 1 when any check fails. Pass the same `--format` as during installation.
 
 | Check | Result |
 | --- | --- |
 | `binary` | Path of the running binary. |
-| `global hook`, `local hook` | FAIL when the settings file is missing or invalid JSON, has no `redacted scrub` entry, or the entry's binary is gone. When one passes, the other shows SKIP. |
-| `hook registered` | FAIL when neither file has the hook. |
-| `monitor hook` | FAIL when neither file has the PreToolUse `Monitor` entry. Run `redacted init` again. |
+| `global hook`, `local hook` | Checks the required events and their executable path in each scope. One valid scope is enough. |
+| `global plugin`, `local plugin` | Checks the native plugin file, expected events, and configured binary. |
+| `hook registered`, `plugin registered` | FAIL when neither scope has a complete registration. Rerun `init` for the selected CLI. |
 | `config files` | Which of the four files exist. FAIL with the parse error when one does not parse. |
 | `patterns load` | FAIL when a pattern or learned shape does not compile. |
 | `test scrub` | FAIL when the built-in patterns miss a sample database URL. |
@@ -293,7 +294,7 @@ By pattern:
 ```
 
 - Each hook run with a hit appends one line to `~/.config/redacted/stats.jsonl`: `{"t":"<UTC time>","tool":"<tool_name>","by":{"<pattern>":<count>}}`.
-- Pattern names and counts only, never values. The file is created with mode 0600.
+- Prompt hits use `prompt` as the tool name. The log contains pattern names and counts, with no matched values. The file is created with mode 0600.
 - `REDACTED_STATS_FILE` overrides the path.
 - Raw-text mode records nothing.
 
@@ -304,9 +305,8 @@ redacted uninstall           # both settings files
 redacted uninstall --local   # .claude/settings.local.json only
 ```
 
-- Removes the `redacted scrub` entries (PostToolUse and PreToolUse) from `~/.claude/settings.json` and `./.claude/settings.local.json`.
-- Other hooks and settings are kept. A `PostToolUse`, `PreToolUse` or `hooks` key left empty is removed.
-- The binary and `~/.config/redacted/config.yaml` stay.
+- Pass the same `--format` as during installation. Uninstall removes redacted’s hook commands or plugin file.
+- It keeps other hook commands, the binary, and `~/.config/redacted/config.yaml`.
 
 ## Upgrading from 0.7
 
@@ -342,30 +342,34 @@ printf 'key AKIAEXAMPLEKEYID0001\n' | redacted scrub
 # stderr: [redacted] 1 secret(s) scrubbed
 ```
 
-| Tool | Status |
-| --- | --- |
-| Claude Code | Works today. |
-| OpenCode | Works through the plugin below. |
-| Gemini CLI, GitHub Copilot CLI, Codex CLI, Amp | Hooks can replace tool output. Adapters are planned. |
-| Cursor | Hooks can replace MCP tool output only. |
-| Windsurf, Cline, Roo Code, Kiro, Zed | No hook can replace tool output. |
+Run `redacted init --format FORMAT` for the target CLI. Add `--local` for the project path shown below. The same format also works with `verify` and `uninstall`.
 
-The 0.7 OpenCode plugin was a separate TypeScript port of the patterns. 1.0.0 removed it: the `redacted` binary is the only scrubber. The OpenCode plugin below calls the binary instead.
+| CLI | Format | Blocks secret-bearing prompts | Blocks tool calls with secrets in their arguments | Redacts tool results |
+| --- | --- | --- | --- | --- |
+| Claude Code | `claude` (default) | Yes | Yes | Yes |
+| OpenCode 1.x | `opencode` | Yes | Yes | Yes |
+| Codex CLI | `codex` | Yes | Yes | Yes |
+| Gemini CLI | `gemini` | Yes | Yes | Yes |
+| GitHub Copilot CLI | `copilot` | Host does not honor prompt hook responses | Yes | Successful results |
+| Amp | `amp` | Host exposes an append-only prompt hook | Tools that run on the plugin's executor | Tools that run on the plugin's executor |
 
-### OpenCode
+Prompt and pre-tool checks block on a match and explain the block without revealing the matched text. Remove the secret and resubmit the prompt. Clean tool calls follow the host's normal execution flow. Each hook scans the text provided by the host under the existing global and project detection policy. `ignore_internal_tools` applies to tool results and leaves the input checks active.
 
-```bash
-redacted init --format opencode           # ~/.config/opencode/plugins/redacted.ts
-redacted init --format opencode --local   # .opencode/plugins/redacted.ts
-```
+| Format | User install | Project install |
+| --- | --- | --- |
+| `claude` | `~/.claude/settings.json` | `.claude/settings.local.json` |
+| `opencode` | `~/.config/opencode/plugins/redacted.ts` | `.opencode/plugins/redacted.ts` |
+| `codex` | `~/.codex/hooks.json` | `.codex/hooks.json` |
+| `gemini` | `~/.gemini/settings.json` | `.gemini/settings.json` |
+| `copilot` | `~/.copilot/hooks/redacted.json` | `.github/hooks/redacted.json` |
+| `amp` | `~/.config/amp/plugins/redacted.ts` | `.amp/plugins/redacted.ts` |
 
-- `init --format opencode` learns from `.env` as usual, then writes the plugin file instead of touching Claude Code settings. Copying [`plugins/opencode/redacted.ts`](../plugins/opencode/redacted.ts) into either folder works too.
-- `init` pins the absolute path of the binary it runs from, as it does for the Claude Code hook, so a writable `PATH` directory cannot swap the scrubber. A hand-copied file runs `redacted` from `PATH`. `REDACTED_BIN` overrides either.
-- After every tool call it pipes the output through `redacted scrub --format opencode --cwd <project>` and puts the result in place of the output the model reads. The project config in that folder applies, as in hook mode.
-- Every string in the output is scrubbed: built-in tools' `title`, `output` and `metadata`, and an MCP tool's raw result as a whole.
-- With `ignore_internal_tools: true`, only the `bash` tool is scrubbed.
-- If the binary is missing, crashes or prints no JSON, the plugin throws and OpenCode fails the tool call, so no raw output shows. A config that does not parse withholds every string instead.
-- `redacted verify --format opencode` checks the plugin file is ours. `redacted uninstall --format opencode` removes it and leaves other plugins alone.
+OpenCode and Amp use `XDG_CONFIG_HOME` when set. Codex and Copilot honor `CODEX_HOME` and `COPILOT_HOME`. Gemini stores the user settings under `.gemini/` inside `GEMINI_CLI_HOME` when set.
+
+- **Codex CLI** requires reviewing and trusting newly installed hooks in `/hooks`. **Gemini CLI** and **Copilot CLI** apply their own workspace trust rules. Restart the CLI to load the registration. [Codex hooks](https://developers.openai.com/codex/hooks) · [Gemini hooks](https://geminicli.com/docs/hooks/) · [Copilot hooks](https://docs.github.com/en/copilot/reference/hooks-reference)
+- **OpenCode 1.x** and **Amp** load the installed TypeScript plugin. `REDACTED_BIN` can override the executable, which `init` pins to an absolute path. Amp can reload plugins with `plugins: reload`. OpenCode 1.x may display a generic error when a prompt is blocked. The redacted reason is in the server log. OpenCode 2 uses a different plugin API. [OpenCode plugin migration](https://opencode.ai/docs/build/plugins/migrate-v1/) · [Amp plugins](https://ampcode.com/docs/customize/plugins)
+- Codex and Gemini use their result-blocking response to replace matching tool output with scrubbed text. Structured model-facing results become JSON text on a match.
+- Hook coverage depends on the CLI. Attachments, some tool paths, other hooks and local transcripts can still contain original text. Some hosts continue normally if a hook is disabled, fails to start or times out.
 
 ### Streaming
 
@@ -380,7 +384,7 @@ redacted init --format opencode --local   # .opencode/plugins/redacted.ts
 
 ### Background commands (Monitor)
 
-`redacted init` also registers `redacted scrub` as a PreToolUse hook with matcher `Monitor`. Before a Monitor command runs, the hook rewrites it to:
+Claude Code’s PreToolUse hook screens Monitor arguments, then wraps a clean Monitor command in the streaming filter.
 
 ```
 bash -c '<command>' 2>&1 | '<redacted binary>' scrub --stream --cwd '<project dir>'
@@ -390,12 +394,12 @@ The command is passed to `bash -c` as one quoted word, so nothing in it can clos
 
 - Each output line reaches the model only after the stream filter, line by line.
 - `2>&1` is deliberate: Monitor turns only stdout into events, but stderr lands in an output file the model can read.
-- Other `tool_input` fields (`description`, `timeout_ms`) are kept. Every Monitor command is wrapped; with both a global and a local hook it is filtered twice, which is harmless.
+- Other `tool_input` fields (`description`, `timeout_ms`) are kept. Every allowed Monitor command is wrapped; with both a global and a local hook it is filtered twice, which is harmless.
 - A WebSocket monitor (`ws`) is denied: its frames never pass through a shell.
 - A Monitor call the hook cannot rewrite is denied, never run unfiltered.
 - The hook never approves the call. Claude Code applies the rewrite and then runs its usual permission check on the new command, so a permission rule written for the bare command may now prompt.
 - Bash `run_in_background` is not covered.
-- Installed before this hook existed? Run `redacted init` again; `redacted verify` fails `monitor hook` until you do.
+- Run `redacted init` again to upgrade registrations from older releases.
 
 ## Known limitations
 

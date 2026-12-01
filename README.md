@@ -4,7 +4,7 @@
 
 Build with AI. Keep your secrets out of the conversation.
 
-redacted removes matching secrets from supported tool output before your AI coding assistant reads it. Everything else stays intact.
+redacted removes matching secrets from supported tool output before your AI coding assistant reads it. On supported hooks, it also blocks prompts and tool calls that contain secrets.
 
 [Website](https://redacted.my.id/) · [Documentation](https://github.com/svn-arv/redacted/blob/main/docs/REFERENCE.md) · [Releases](https://github.com/svn-arv/redacted/releases)
 
@@ -12,7 +12,7 @@ redacted removes matching secrets from supported tool output before your AI codi
 
 A log. A stack trace. A `git diff`. Credentials can slip into everyday output, even when the command itself looks safe.
 
-redacted filters the output, not the command.
+redacted filters tool output and blocks tool calls that contain a matching secret.
 
 **Before — tool output**
 
@@ -39,7 +39,7 @@ curl -sSL https://raw.githubusercontent.com/svn-arv/redacted/main/install.sh | s
 redacted init
 ```
 
-For OpenCode, run `redacted init --format opencode` instead of `redacted init`.
+Claude Code is the default. Use `redacted init --format codex`, `gemini`, `copilot`, `amp`, or `opencode` to install another integration. [Hook coverage and setup](docs/REFERENCE.md#other-tools)
 
 Prefer Cargo? Run `cargo install redacted-cli`, then the appropriate init command. [Homebrew and pre-built binaries](https://github.com/svn-arv/redacted/blob/main/docs/REFERENCE.md#install) are also available.
 

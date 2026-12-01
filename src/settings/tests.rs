@@ -3,6 +3,14 @@
 use super::*;
 use std::path::PathBuf;
 
+fn install_hook(path: &Path, bin: &str) -> Result<(), String> {
+    super::install_hook(path, bin, Format::Claude)
+}
+
+fn remove_hook(path: &Path) -> Result<bool, String> {
+    super::remove_hook(path, Format::Claude)
+}
+
 fn fresh_temp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("redacted-settings-{tag}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -28,7 +36,11 @@ fn install_hook_creates_new_file() {
     install_hook(&path, "/usr/local/bin/redacted").unwrap();
     assert_eq!(
         hook_entries(&read_back(&path), "PostToolUse"),
-        [json!({"hooks": [{"type": "command", "command": "/usr/local/bin/redacted scrub"}]})]
+        [new_entry(
+            "/usr/local/bin/redacted",
+            Format::Claude,
+            HookEvent::AfterTool
+        )]
     );
 }
 
@@ -82,7 +94,10 @@ fn install_hook_replaces_existing_redacted() {
     let cmds = commands(hook_entries(&read_back(&path), "PostToolUse"));
     assert_eq!(
         cmds,
-        ["/usr/local/bin/other-hook", "/new/path/redacted scrub"]
+        [
+            "/usr/local/bin/other-hook",
+            "/new/path/redacted scrub --format claude --event after-tool"
+        ]
     );
 }
 
@@ -200,7 +215,11 @@ fn is_redacted_entry_matches_the_command_suffix() {
         ("", false),
     ] {
         let entry = json!({"hooks": [{"type": "command", "command": cmd}]});
-        assert_eq!(is_redacted_entry(&entry), want, "{cmd}");
+        assert_eq!(
+            hook_binary(&entry["hooks"][0], Format::Claude, HookEvent::AfterTool).is_some(),
+            want,
+            "{cmd}"
+        );
     }
 }
 
@@ -216,7 +235,11 @@ fn install_hook_also_wraps_monitor_commands_because_their_events_skip_post_tool_
     assert_eq!(hook_entries(&written, "PostToolUse").len(), 1);
     assert_eq!(
         hook_entries(&written, "PreToolUse"),
-        [monitor_entry("/usr/local/bin/redacted")]
+        [new_entry(
+            "/usr/local/bin/redacted",
+            Format::Claude,
+            HookEvent::BeforeTool
+        )]
     );
 }
 
@@ -232,7 +255,11 @@ fn rerunning_install_on_a_post_tool_use_only_install_adds_the_monitor_hook_once(
     assert_eq!(hook_entries(&written, "PostToolUse").len(), 1);
     assert_eq!(
         hook_entries(&written, "PreToolUse"),
-        [monitor_entry("/usr/local/bin/redacted")]
+        [new_entry(
+            "/usr/local/bin/redacted",
+            Format::Claude,
+            HookEvent::BeforeTool
+        )]
     );
 }
 
@@ -259,4 +286,64 @@ fn remove_hook_finds_a_lone_monitor_hook() {
     );
     assert_eq!(remove_hook(&path), Ok(true));
     assert_eq!(read_back(&path), json!({}));
+}
+
+#[test]
+fn install_and_remove_keep_other_commands_in_a_shared_hook_group() {
+    let bin = "/some folder/bob's tools/redacted";
+    let existing = json!({"hooks": {"BeforeTool": [{"matcher": ".*", "hooks": [
+        {"type": "command", "command": "/usr/local/bin/other-tool", "timeout": 2000},
+        new_entry(bin, Format::Gemini, HookEvent::BeforeTool)["hooks"][0],
+    ]}]}});
+    let path = settings_file("mixed-group", existing.clone());
+    for _ in 0..2 {
+        super::install_hook(&path, bin, Format::Gemini).unwrap();
+    }
+    let installed = read_back(&path);
+    for &(event, name) in integration::events(Format::Gemini) {
+        assert_eq!(
+            registered_binaries(&installed, Format::Gemini, event, name),
+            [PathBuf::from(bin)]
+        );
+    }
+    assert!(super::remove_hook(&path, Format::Gemini).unwrap());
+    let mut expected = existing;
+    expected["hooks"]["BeforeTool"][0]["hooks"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    assert_eq!(read_back(&path), expected);
+}
+
+#[test]
+fn copilot_uses_versioned_flat_hooks_for_both_shells() {
+    let path = settings_file(
+        "copilot",
+        json!({"hooks": {"sessionStart": [{"type":"command","bash":"./start"}]}}),
+    );
+    let bin = "/usr/local/bin/redacted";
+    super::install_hook(&path, bin, Format::Copilot).unwrap();
+    super::install_hook(&path, bin, Format::Copilot).unwrap();
+    let installed = read_back(&path);
+    assert_eq!(installed["version"], 1);
+    assert!(installed["hooks"].get("userPromptSubmitted").is_none());
+    for &(event, name) in integration::events(Format::Copilot) {
+        let entries = hook_entries(&installed, name);
+        assert_eq!(entries.len(), 1);
+        assert!(
+            entries[0]["powershell"]
+                .as_str()
+                .unwrap()
+                .starts_with("& '")
+        );
+        assert_eq!(
+            registered_binaries(&installed, Format::Copilot, event, name),
+            [PathBuf::from(bin)]
+        );
+    }
+    assert!(super::remove_hook(&path, Format::Copilot).unwrap());
+    assert_eq!(
+        read_back(&path),
+        json!({"version": 1, "hooks": {"sessionStart": [{"type":"command","bash":"./start"}]}})
+    );
 }

@@ -19,10 +19,12 @@ CI runs these on Linux and macOS. All must pass:
 | `cargo package --locked --list` | files included in the CLI package |
 | `sh scripts/migration-check.sh` | fresh install, v1 upgrade, v2 config |
 
-The OpenCode plugin has a smoke test outside CI. It needs [Bun](https://bun.sh), which OpenCode runs on:
+Run the native plugin smoke tests with [Bun](https://bun.sh) for OpenCode and Node 24 or newer for Amp.
 
 ```bash
-cargo build && bun plugins/opencode/smoke.mjs
+cargo build
+bun plugins/opencode/smoke.mjs
+node plugins/amp/smoke.mjs
 ```
 
 - A behavior change starts with a test that fails for the right reason. Then change the code until it passes.

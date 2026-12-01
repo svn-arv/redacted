@@ -111,7 +111,7 @@ fn deny(reason: String) -> PreToolUseDecision {
 
 /// One shell word: inside single quotes only `'` is special, so it closes the
 /// quote, adds an escaped `'` and reopens.
-fn shell_quote(text: &str) -> String {
+pub(crate) fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
