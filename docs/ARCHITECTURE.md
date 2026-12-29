@@ -43,6 +43,7 @@ stdin -> cli::run_scrub -> looks_like_hook_payload?
 | `src/opencode.rs` | OpenCode 1.x result adapter. The response preserves the tool result shape. |
 | `src/stream.rs` | `redacted scrub --stream`: line-by-line scrub with PEM block buffering, fail closed per line. |
 | `src/pre_hook.rs` | PreToolUse protocol: rewrites a Monitor command to pipe through `scrub --stream`, denies `ws` monitors, fails closed with a deny. |
+| `src/proxy.rs` | Local HTTP reverse proxy (`redacted proxy`) and ephemeral wrapper (`redacted wrap`); `src/proxy/{routing,headers,scrub_body,vault,rehydrate}.rs`. |
 | `src/stats.rs` | `stats.jsonl`: `record`, `aggregate`, `render`. |
 | `src/<module>/tests.rs` | Unit tests for `src/<module>.rs`, declared there as `#[cfg(test)] mod tests;` (for example `src/config/tests.rs`). |
 
@@ -135,6 +136,17 @@ Registered hook commands specify `--format` and `--event`. The event describes w
 - Prompt and pre-tool hooks check the prompt or the tool arguments, including string leaves and keys in JSON arguments. On a match they use the host's blocking response with a fixed reason. Invalid input or a config failure also blocks the event.
 - Result adapters retain clean output and replace results on a match using the corresponding host response field. Amp forwards only the scrubbed output and error fields to its plugin. If inspection fails, the adapter returns a fixed withheld message.
 - The same engine and config apply to every format. Native plugins provide their project directory. Command hooks read it from the payload's `cwd`.
+
+## Network proxy
+
+`redacted proxy` runs a local HTTP/1.1 reverse proxy (no root CA certificate required) that scrubs or blocks outgoing LLM API request bodies before forwarding them over HTTPS, while streaming upstream responses (including SSE) straight back without buffering. `redacted wrap -- <command>` binds on `127.0.0.1:0`, injects the provider `*_BASE_URL` env vars into the child process, runs it, and shuts down on exit while propagating the child's exit code.
+
+- Provider routes: `/anthropic` (`https://api.anthropic.com`), `/openai` (`https://api.openai.com`), `/gemini` (`https://generativelanguage.googleapis.com`), and `/openrouter` (`https://openrouter.ai`), or a single origin via `--upstream`.
+- Auth preservation: transport auth headers (`authorization`, `x-api-key`, `x-goog-api-key`, etc.) and URL query strings (used by Gemini for API keys) pass through untouched. Hop-by-hop headers, `host`, and `content-length` are stripped; `content-encoding` is stripped when a gzip body is decoded.
+- Modes: `--mode redact` (default) replaces matches via `hook::scrub_json_with_counts` (JSON) or `Scrubber::scrub` (text); `--mode block` returns HTTP `400` naming only pattern names and counts without calling upstream; `--mode tokenize` replaces matches with reversible session tokens (`__REDACTED_<PATTERN>_<N>__`) and restores them in responses.
+- Token vault: `--mode tokenize` keeps the bidirectional token map in process memory only (never written to disk, cleared on exit). It strips `Accept-Encoding` on outgoing requests so responses arrive uncompressed, strips `Content-Length` on rehydrated responses, and restores known tokens inside JSON bodies, `text/*` streams, and SSE text deltas (Anthropic `delta.text`, OpenAI Chat `choices[0].delta.content`, OpenAI Responses `delta`, Gemini `candidates[0].content.parts[0].text`). Tool-call `partial_json` and `function.arguments` fragments are intentionally not stream-rewritten to avoid corrupting embedded JSON.
+- Fail closed: malformed JSON, corrupt gzip, unsupported `Content-Encoding` (anything other than identity/gzip), unsupported non-empty media types, bodies over 64 MiB, or scrubber panics are rejected locally and never forwarded.
+- Stats record under `proxy:<provider>` (e.g. `proxy:anthropic`).
 
 ## Stats file
 

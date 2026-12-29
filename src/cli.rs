@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::config::{self, Config, ConfigError, EngineConfig};
 use crate::integration::{self, HookEvent};
-use crate::{hook, init, opencode, stats, stream, verify};
+use crate::{hook, init, opencode, proxy, stats, stream, verify};
 use redacted_core::scrub::Scrubber;
 
 #[derive(Parser)]
@@ -70,6 +70,10 @@ enum CliCommand {
         #[arg(long, value_enum, default_value_t = Format::Claude)]
         format: Format,
     },
+    /// Run a local HTTP reverse proxy that scrubs outgoing LLM API requests
+    Proxy(proxy::ProxyArgs),
+    /// Run a command with local proxy base URLs injected, shutting down on exit
+    Wrap(proxy::WrapArgs),
 }
 
 #[derive(Args)]
@@ -153,6 +157,16 @@ pub fn run() -> ExitCode {
         Some(CliCommand::Uninstall { local, format }) => init::uninstall(local, format),
         Some(CliCommand::Config { edit: true }) => edit_global_config(),
         Some(CliCommand::Config { edit: false }) => show_global_config(),
+        Some(CliCommand::Proxy(args)) => proxy::run_proxy(args),
+        Some(CliCommand::Wrap(args)) => {
+            return match proxy::run_wrap(args) {
+                Ok(code) => code,
+                Err(message) => {
+                    eprintln!("{message}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         None => {
             let _ = Cli::command().print_help();
             Ok(())

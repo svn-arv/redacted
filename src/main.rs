@@ -15,6 +15,7 @@ mod integration;
 mod opencode;
 mod plugin;
 mod pre_hook;
+mod proxy;
 mod settings;
 mod stats;
 mod stream;
