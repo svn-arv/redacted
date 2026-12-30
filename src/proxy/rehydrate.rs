@@ -11,84 +11,9 @@ use hyper::{Response, StatusCode};
 use serde_json::Value;
 
 use super::scrub_body::MAX_BODY_BYTES;
-use super::vault::{TOKEN_PREFIX, TokenVault, rehydrate_json_with_map, rehydrate_with_map};
+use super::vault::{TokenVault, rehydrate_json_with_map};
 use super::{ProxyBody, build_streaming_response, headers, json_error};
-
-pub(super) struct StreamRehydrator {
-    tokens: HashMap<String, String>,
-    max_token_len: usize,
-    pending: String,
-}
-
-impl StreamRehydrator {
-    pub(super) fn new(tokens: HashMap<String, String>, max_token_len: usize) -> Self {
-        Self {
-            tokens,
-            max_token_len,
-            pending: String::new(),
-        }
-    }
-
-    pub(super) fn push(&mut self, chunk: &str) -> String {
-        self.pending.push_str(chunk);
-        let replaced = rehydrate_with_map(&self.pending, &self.tokens);
-        let emit_until = safe_emit_len(&replaced, self.max_token_len);
-        let emitted = replaced[..emit_until].to_string();
-        self.pending = replaced[emit_until..].to_string();
-        emitted
-    }
-
-    pub(super) fn has_pending(&self) -> bool {
-        !self.pending.is_empty()
-    }
-
-    pub(super) fn flush(&mut self) -> String {
-        let remaining = std::mem::take(&mut self.pending);
-        rehydrate_with_map(&remaining, &self.tokens)
-    }
-}
-
-/// Returns the byte index up to which `text` cannot contain a split vault token.
-fn safe_emit_len(text: &str, max_token_len: usize) -> usize {
-    if max_token_len == 0 || text.is_empty() {
-        return text.len();
-    }
-    let mut window_start = text.len().saturating_sub(max_token_len);
-    while !text.is_char_boundary(window_start) {
-        window_start += 1;
-    }
-    for (rel, _) in text[window_start..].match_indices(TOKEN_PREFIX) {
-        let pos = window_start + rel;
-        if is_partial_token(&text[pos..], max_token_len) {
-            return pos;
-        }
-    }
-    trailing_prefix_start(text)
-}
-
-fn is_partial_token(slice: &str, max_token_len: usize) -> bool {
-    if slice.len() >= max_token_len {
-        return false;
-    }
-    let after = &slice[TOKEN_PREFIX.len()..];
-    if after.ends_with("__") {
-        return false;
-    }
-    after
-        .bytes()
-        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-}
-
-fn trailing_prefix_start(text: &str) -> usize {
-    let bytes = text.as_bytes();
-    let max_prefix = (TOKEN_PREFIX.len() - 1).min(bytes.len());
-    for len in (1..=max_prefix).rev() {
-        if bytes.ends_with(&TOKEN_PREFIX.as_bytes()[..len]) {
-            return text.len() - len;
-        }
-    }
-    text.len()
-}
+pub(super) use redacted_core::tokenize::StreamRehydrator;
 
 pub(super) struct SseRehydrator {
     inner: StreamRehydrator,
@@ -176,7 +101,7 @@ impl SseRehydrator {
             return;
         }
         self.flush_pending_event(out, ending);
-        let restored = rehydrate_json_with_map(&value, &self.inner.tokens);
+        let restored = rehydrate_json_with_map(&value, self.inner.tokens());
         if let Ok(encoded) = serde_json::to_string(&restored) {
             write_sse_line(out, prefix, &encoded, ending);
         }

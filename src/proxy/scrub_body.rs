@@ -229,11 +229,11 @@ fn tokenize_one(
     vault: &TokenVault,
     counts: &mut BTreeMap<String, usize>,
 ) -> String {
-    let result = scrubber.scrub(text);
-    if result.findings.is_empty() {
+    let findings = scrubber.find(text);
+    if findings.is_empty() {
         return text.to_string();
     }
-    let (tokenized, hits) = vault.tokenize_text(text, &result.findings);
+    let (tokenized, hits) = vault.tokenize_text(text, &findings);
     for (name, count) in hits {
         *counts.entry(name).or_insert(0) += count;
     }
@@ -287,8 +287,8 @@ fn process_text(
     mode: ProxyMode,
     vault: Option<&TokenVault>,
 ) -> Result<(String, BTreeMap<String, usize>), (StatusCode, String)> {
-    let result = scrubber.scrub(text);
     if mode != ProxyMode::Tokenize {
+        let result = scrubber.scrub(text);
         return Ok((result.text, result.counts_by_pattern));
     }
     let Some(vault) = vault else {
@@ -297,8 +297,9 @@ fn process_text(
             "tokenize mode requires a session vault".to_string(),
         ));
     };
-    if result.findings.is_empty() {
+    let findings = scrubber.find(text);
+    if findings.is_empty() {
         return Ok((text.to_string(), BTreeMap::new()));
     }
-    Ok(vault.tokenize_text(text, &result.findings))
+    Ok(vault.tokenize_text(text, &findings))
 }
