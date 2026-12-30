@@ -79,9 +79,9 @@ Each row shows the prefix that would be stored. `init` calls the core's shape
 derivation only for rows the user selects. Previously saved shapes still
 take effect, and `verify` identifies their entries.
 
-The development dependency pins an exact core version and a full Git
-revision. Cargo uses the version from crates.io when packaging the CLI.
-See [Releasing](../CONTRIBUTING.md#releasing) for the registry dependency.
+The CLI compiles the vendored core snapshot in `vendor/redacted-core/` pinned
+by `CORE_REVISION`. Cargo dependencies remain registry-only when packaging and
+releasing the CLI. See [Releasing](../CONTRIBUTING.md#releasing) for details.
 
 ## Claude Code PostToolUse
 
@@ -143,8 +143,8 @@ Registered hook commands specify `--format` and `--event`. The event describes w
 
 - Provider routes: `/anthropic` (`https://api.anthropic.com`), `/openai` (`https://api.openai.com`), `/gemini` (`https://generativelanguage.googleapis.com`), and `/openrouter` (`https://openrouter.ai`), or a single origin via `--upstream`.
 - Auth preservation: transport auth headers (`authorization`, `x-api-key`, `x-goog-api-key`, etc.) and URL query strings (used by Gemini for API keys) pass through untouched. Hop-by-hop headers, `host`, and `content-length` are stripped; `content-encoding` is stripped when a gzip body is decoded.
-- Modes: `--mode redact` (default) replaces matches via `hook::scrub_json_with_counts` (JSON) or `Scrubber::scrub` (text); `--mode block` returns HTTP `400` naming only pattern names and counts without calling upstream; `--mode tokenize` replaces matches with reversible session tokens (`__REDACTED_<PATTERN>_<N>__`) and restores them in responses.
-- Token vault: `--mode tokenize` keeps the bidirectional token map in process memory only (never written to disk, cleared on exit). It strips `Accept-Encoding` on outgoing requests so responses arrive uncompressed, strips `Content-Length` on rehydrated responses, and restores known tokens inside JSON bodies, `text/*` streams, and SSE text deltas (Anthropic `delta.text`, OpenAI Chat `choices[0].delta.content`, OpenAI Responses `delta`, Gemini `candidates[0].content.parts[0].text`). Tool-call `partial_json` and `function.arguments` fragments are intentionally not stream-rewritten to avoid corrupting embedded JSON.
+- Modes: `--mode redact` (default) replaces matches via `hook::scrub_json_with_counts` (JSON) or `Scrubber::scrub` (text); `--mode block` returns HTTP `400` naming only pattern names and counts without calling upstream; `--mode tokenize` scans with `Scrubber::find`, replaces matches with reversible session tokens (`__REDACTED_<PATTERN>_<N>__`), and restores them in responses.
+- Token vault: `src/proxy/vault.rs` wraps `redacted_core::tokenize::TokenVault` in a `Mutex` (in process memory only, cleared on exit), and `src/proxy/rehydrate.rs` reuses `redacted_core::tokenize::StreamRehydrator`. It strips `Accept-Encoding` on outgoing requests so responses arrive uncompressed, strips `Content-Length` on rehydrated responses, and restores known tokens inside JSON bodies, `text/*` streams, and SSE text deltas (Anthropic `delta.text`, OpenAI Chat `choices[0].delta.content`, OpenAI Responses `delta`, Gemini `candidates[0].content.parts[0].text`). Tool-call `partial_json` and `function.arguments` fragments are intentionally not stream-rewritten to avoid corrupting embedded JSON.
 - Fail closed: malformed JSON, corrupt gzip, unsupported `Content-Encoding` (anything other than identity/gzip), unsupported non-empty media types, bodies over 64 MiB, or scrubber panics are rejected locally and never forwarded.
 - Stats record under `proxy:<provider>` (e.g. `proxy:anthropic`).
 

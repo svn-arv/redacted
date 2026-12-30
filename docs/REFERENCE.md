@@ -6,6 +6,7 @@ Everything about installing, configuring and running `redacted`. The [README](..
 - [Setup: `redacted init`](#setup-redacted-init)
 - [What it detects](#what-it-detects)
 - [Configuration](#configuration)
+- [Network proxy](#network-proxy)
 - [Verify](#verify)
 - [Stats](#stats)
 - [Uninstall](#uninstall)
@@ -197,7 +198,7 @@ The shared engine supports `email`, `phone`, `credit_card`, `iban`,
 `whitelist` disables patterns by name. To keep a specific email address
 visible, add it to `allow_values` in `engine.yml`, for example
 `'^jane@acme\.dev$'`. See the shared engine's PII reference for formats
-and matching rules. [PII reference](https://github.com/rmaw22/redacted-core/blob/42c08185d9542d244c5f7816b913b46963498cf4/docs/REFERENCE.md#pii-opt-in)
+and matching rules. [PII reference](https://github.com/rmaw22/redacted-core/blob/fcbc0d3000ee15b3670effe4ed2d6cb0fa6da522/docs/REFERENCE.md#pii-opt-in)
 
 ## Configuration
 
@@ -260,6 +261,62 @@ allow_values: # a match whose value fits one of these is kept
 - A pattern that fails to compile withholds every hook output. `redacted verify` reports it.
 - `keywords`, `heuristic` and `value_safe_char` from a 0.7 `engine.yml` are ignored.
 
+## Network proxy
+
+`redacted proxy` runs a local HTTP/1.1 reverse proxy (no root CA certificate required) that inspects outbound LLM API request bodies before forwarding them over HTTPS. `redacted wrap` starts that proxy on an ephemeral loopback port (`127.0.0.1:0`), injects provider base URL env vars into the child process, shuts down on exit, and propagates the child exit code.
+
+```bash
+redacted wrap -- claude
+redacted wrap --mode tokenize -- claude
+redacted wrap --mode block --upstream http://127.0.0.1:9000 -- my-agent
+
+redacted proxy
+redacted proxy --listen 127.0.0.1:8787 --mode tokenize --cwd /path/to/repo
+```
+
+### Flags
+
+| Command | Flag | Default | Effect |
+| --- | --- | --- | --- |
+| `proxy` | `--listen ADDR` | `127.0.0.1:8787` | Address and port to bind. Warns on stderr if non-loopback. |
+| `proxy`, `wrap` | `--mode MODE` | `redact` | Action on match: `redact`, `block`, or `tokenize`. |
+| `proxy`, `wrap` | `--cwd DIR` | current directory | Project directory for `.redacted.yaml` and `.redacted.engine.yml`. |
+| `proxy`, `wrap` | `--upstream URL` | *(provider routes)* | Send all routes to one custom `http://` or `https://` origin (no query or fragment). |
+
+### Modes
+
+| Mode | Outbound request | Response |
+| --- | --- | --- |
+| `redact` | Replaces matching secrets with `[REDACTED:...]` markers in JSON strings/keys and text bodies. | Streamed straight back without buffering. |
+| `block` | Rejects the request locally with HTTP `400` naming only pattern names and counts. Never calls upstream. | Local JSON error body. |
+| `tokenize` | Replaces each unique secret with a session token (`__REDACTED_<PATTERN>_<N>__`) in memory. | Restores known tokens in JSON bodies, `text/*` streams, and SSE text deltas. |
+
+Token vault details for `--mode tokenize`:
+
+- The bidirectional token map lives in process memory only and is cleared when the proxy exits.
+- Existing vault tokens echoed back in later turns stay unchanged and are not counted again.
+- Outgoing requests strip `Accept-Encoding` so upstream responses arrive uncompressed; rehydrated responses strip `Content-Length`.
+- Streaming SSE rehydration restores Anthropic `delta.text`, OpenAI Chat `choices[0].delta.content`, OpenAI Responses `delta`, and Gemini `candidates[0].content.parts[0].text`. Tool-call `partial_json` and `function.arguments` fragments are left untouched to avoid corrupting embedded JSON.
+
+### Routes and injected env vars
+
+| Route | Upstream origin | Env var set by `wrap` (default routes) |
+| --- | --- | --- |
+| *(all)* | *(proxy root)* | `REDACTED_PROXY_URL` |
+| `/anthropic` | `https://api.anthropic.com` | `ANTHROPIC_BASE_URL=<proxy>/anthropic` |
+| `/openai` | `https://api.openai.com` | `OPENAI_BASE_URL=<proxy>/openai/v1` |
+| `/gemini` | `https://generativelanguage.googleapis.com` | `GOOGLE_GEMINI_BASE_URL=<proxy>/gemini`, `GEMINI_API_BASE_URL=<proxy>/gemini` |
+| `/openrouter` | `https://openrouter.ai` | `OPENROUTER_BASE_URL=<proxy>/openrouter/api/v1` |
+
+When `--upstream` is set, every env var above points to the bare proxy root URL (`http://<addr>`).
+
+### Transport and fail-closed behavior
+
+- Auth headers (`authorization`, `x-api-key`, `x-goog-api-key`, and others) and query strings pass through untouched.
+- Hop-by-hop headers, `host`, and `content-length` are stripped. Gzip request bodies are decompressed before scanning and `content-encoding` is stripped when forwarded.
+- Non-empty bodies are rejected locally (never forwarded) if `Content-Type` is missing or unsupported (only JSON, `+json`, `text/*`, and `application/x-www-form-urlencoded` are inspected), `Content-Encoding` is anything other than `identity` or `gzip`, JSON or gzip is malformed, the body exceeds 64 MiB, or the scrubber panics.
+- Hits are logged to stderr (pattern names and counts only) and recorded in `stats.jsonl` under `proxy:<provider>` (for example `proxy:anthropic`).
+
 ## Verify
 
 ```bash
@@ -296,7 +353,7 @@ By pattern:
 ```
 
 - Each hook run with a hit appends one line to `~/.config/redacted/stats.jsonl`: `{"t":"<UTC time>","tool":"<tool_name>","by":{"<pattern>":<count>}}`.
-- Prompt hits use `prompt` as the tool name. The log contains pattern names and counts, with no matched values. The file is created with mode 0600.
+- Prompt hits use `prompt` as the tool name and proxy hits use `proxy:<provider>` (for example `proxy:anthropic`). The log contains pattern names and counts, with no matched values. The file is created with mode 0600.
 - `REDACTED_STATS_FILE` overrides the path.
 - Raw-text mode records nothing.
 
@@ -408,8 +465,10 @@ The command is passed to `bash -c` as one quoted word, so nothing in it can clos
 - Learned secrets match as whole tokens. One embedded mid-token, such as in a URL path, passes unless a vendor pattern catches it.
 - A learned shape also matches a non-secret with the same prefix and similar length. Check the prefix `init` shows before opting in.
 - With the heuristic on, a high-entropy identifier that mixes case and digits (some tool or request ids) may be redacted. The 4-character hint makes these easy to spot.
-- Every pattern scans the full output in turn, after a substring prefilter. Multi-megabyte output adds noticeable latency per call.
-- Commands typed at the Claude Code prompt with `!` are not tool calls. Their output reaches the model unscrubbed.
+- Pattern matching uses a single-pass Aho-Corasick prefilter before running regexes. Multi-megabyte output with many learned secrets still adds latency per call.
+- Commands typed at the Claude Code prompt with `!` are not tool calls. Their output reaches the model unscrubbed unless routed through `redacted wrap` or `redacted proxy`.
+- `redacted proxy` is a local HTTP/1.1 reverse proxy driven by base URL env vars rather than transparent HTTPS interception; clients that ignore those env vars bypass it.
+- In `--mode tokenize`, streaming SSE rehydration rewrites text deltas only. Tool-call `partial_json` and `function.arguments` fragments are left untouched to avoid corrupting embedded JSON.
 
 ## Development
 
